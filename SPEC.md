@@ -76,6 +76,8 @@ Node >= 18.
     retro.mjs                        # retro facts and the cross-job summary [package]
     runner.mjs                       # headless runner                    [package]
     harness/claude-code.mjs          # starts agents with claude -p       [package]
+    statusline.mjs                   # one-line board summary (statusLine) [package]
+  skills/factory-view/               # Claude Code mod: live board pane + toasts; reads factory/ only [package]
   agents/
     factory-spec-writer.md                                               [package]
     factory-builder.md                                                   [package]

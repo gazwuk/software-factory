@@ -1,0 +1,6 @@
+{
+  "name": "factory-view",
+  "version": "0.1.0",
+  "description": "A live software-factory board beside the chat, with a toast when a job needs you or ships",
+  "types": "./types/index.d.ts"
+}

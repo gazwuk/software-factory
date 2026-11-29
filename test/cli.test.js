@@ -151,6 +151,23 @@ test('update never touches user files, restores missing ones, and adds new confi
   assert.ok(merged.reviewers.perf, 'custom reviewers are kept');
 });
 
+test('init points the status line at statusline.mjs, but never replaces one already set', () => {
+  const fresh = repo();
+  assert.equal(run(fresh, 'init').code, 0);
+  const settings = JSON.parse(read(fresh, '.claude/settings.json'));
+  assert.match(settings.statusLine.command, /factory\/statusline\.mjs/);
+  assert.equal(settings.statusLine.type, 'command');
+  assert.match(run(fresh, 'update').out, /Already up to date/);
+
+  const mine = repo();
+  mkdirSync(join(mine, '.claude'), { recursive: true });
+  writeFileSync(join(mine, '.claude/settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'my-line' } }));
+  const r = run(mine, 'init');
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /already has a status line/);
+  assert.equal(JSON.parse(read(mine, '.claude/settings.json')).statusLine.command, 'my-line');
+});
+
 test('update refuses when the factory is not installed', () => {
   const r = run(repo(), 'update');
   assert.equal(r.code, 1);

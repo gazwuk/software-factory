@@ -13,6 +13,7 @@ export const CONFIG_PATH = 'factory/config.json';
 export const GITIGNORE_ENTRIES = ['factory/board.json', 'factory/usage.json', 'factory/.locks/', 'factory/activity/', '.factory-worktrees/', 'factory/jobs/*/round-*/probe/'];
 export const SETTINGS_PATH = '.claude/settings.json';
 export const USAGE_HOOK_COMMAND = 'node "$CLAUDE_PROJECT_DIR/.claude/skills/factory/usage.mjs"';
+export const STATUS_LINE_COMMAND = 'node "${CLAUDE_PROJECT_DIR:-.}/.claude/skills/factory/statusline.mjs"';
 
 // Template files the user owns once installed: created if missing, never overwritten.
 export const USER_FILES = new Set([

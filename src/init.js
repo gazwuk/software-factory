@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ensureGitignore, ensureUsageHook, writeFile, writeManifest } from './install.js';
+import { ensureGitignore, ensureStatusLine, ensureUsageHook, statusLineMessages, writeFile, writeManifest } from './install.js';
 import {
   CliError, INSTALL_CMD, TEMPLATE_DIR, USER_FILES,
   hasCommits, packageVersion, repoRoot, sha256, templateFiles,
@@ -36,6 +36,7 @@ export function init(cwd, log = console.log) {
 
   const ignored = ensureGitignore(root);
   const hook = ensureUsageHook(root);
+  const statusLine = ensureStatusLine(root);
   writeManifest(root, manifest);
 
   log(`Installed the software factory v${version} in ${root}\n`);
@@ -44,10 +45,11 @@ export function init(cwd, log = console.log) {
   if (ignored.length) log(`  + .gitignore: ${ignored.join(', ')}`);
   if (hook === 'added') log('  + .claude/settings.json: SubagentStop hook that records what each agent costs');
   else if (hook !== 'present') log(`  ! ${hook}`);
+  for (const [symbol, message] of statusLineMessages(statusLine)) log(`  ${symbol} ${message}`);
   log(`
 Next:
   1. Open Claude Code in this repo and run:   /factory setup
   2. Commit the factory:                      git add .claude factory .gitignore && git commit -m "Add software factory"
   3. Start a job:                             /factory <feature>
-  4. Watch the board:                         ${INSTALL_CMD} dashboard`);
+  4. Watch the board:                         /factory-view in Claude Code, or ${INSTALL_CMD} dashboard`);
 }

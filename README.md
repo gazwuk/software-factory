@@ -85,6 +85,29 @@ chips that fill in as verdicts land. Click a card to read its spec, build notes,
 reviews, decision and cost. **Stats** shows how often each reviewer asks for changes
 against what it costs, and where the money goes by role, model and job.
 
+### In Claude Code
+
+You can also watch from inside Claude Code, with no browser:
+
+- **The Factory pane.** `init` installs a small Claude Code mod in
+  `.claude/skills/factory-view/`. It opens a pane beside the chat when a job starts
+  (or whenever you run `/factory-view`). The pane lists each job with its stage and
+  round, the reviewer verdicts as they land, what the runner is doing and for how
+  long, and what the job has cost so far. A toast pops up when a job needs you, ships
+  or fails. Claude Code loads the mod once you trust the workspace (run
+  `/reload-plugins` if you trusted it mid-session). In a terminal the pane needs a
+  wide window (about 144 columns) to open by itself. `/factory-view` opens it at any
+  width.
+- **The status line.** `init` sets the project's Claude Code status line to
+  `statusline.mjs`, which prints one line such as
+  `factory: 003-rate-limit review r2 security✓ code… · 4m │ 1 needs you (002-health)`.
+  It shows nothing while no job is active or waiting. If the project already has a
+  status line, `init` leaves it alone. You can call the script from your own:
+  `node .claude/skills/factory/statusline.mjs`.
+
+Both only read `factory/board.json`, `factory/usage.json` and `factory/activity/`,
+so they also track a headless runner that works in the background.
+
 In a Claude Code session, one job runs at a time. Jobs waiting for you don't block
 new ones. To run several at once, use the headless runner.
 
@@ -193,7 +216,10 @@ out.
   skills/factory/retro.mjs       counts what a finished job's files show; tallies retros
   skills/factory/runner.mjs      the headless runner
   skills/factory/harness/        how the runner starts agents (claude-code.mjs)
-  settings.json                  gains a SubagentStop hook that runs usage.mjs
+  skills/factory/statusline.mjs  one-line board summary for a status line
+  skills/factory-view/           the Claude Code mod: the Factory pane and its toasts
+  settings.json                  gains a SubagentStop hook that runs usage.mjs, and a
+                                 statusLine (unless you have one)
   agents/factory-*.md            spec-writer, builder, approver, retro, and one per reviewer
 factory/
   config.json                    your settings

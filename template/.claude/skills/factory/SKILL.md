@@ -702,7 +702,8 @@ number if any, estimated cost from `factory/usage.json` if it has the job, note.
 `updatedAt`. Then one line on what's queued: the number of unchecked backlog items
 or open labelled issues. If the board is empty, say so and suggest
 `/factory <feature>`, `/factory backlog <feature>` or `/factory next`. Mention
-`npx github:gazwuk/software-factory dashboard` for the visual board. If
+`/factory-view` (the board in a pane beside the chat) and
+`npx github:gazwuk/software-factory dashboard` (the full board in a browser). If
 `board.mjs runner` lists runner processes, say which jobs they're running.
 
 ## Resume

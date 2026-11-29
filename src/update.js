@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { ensureGitignore, ensureUsageHook, mergeDefaults, readManifest, writeFile, writeManifest } from './install.js';
+import { ensureGitignore, ensureStatusLine, ensureUsageHook, mergeDefaults, statusLineMessages, readManifest, writeFile, writeManifest } from './install.js';
 import {
   CONFIG_PATH, CliError, INSTALL_CMD, TEMPLATE_DIR, USER_FILES,
   packageVersion, repoRoot, sha256, templateFiles,
@@ -66,6 +66,7 @@ export function update(cwd, { force = false } = {}, log = console.log) {
   const hook = ensureUsageHook(root);
   if (hook === 'added') changes.push(['+', '.claude/settings.json: SubagentStop hook that records what each agent costs']);
   else if (hook !== 'present') changes.push(['!', hook]);
+  changes.push(...statusLineMessages(ensureStatusLine(root)).filter(([symbol]) => symbol !== '='));
   writeManifest(root, next);
 
   const from = manifest.version ? `v${manifest.version}` : 'an unknown version';

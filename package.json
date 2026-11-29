@@ -14,7 +14,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "eval:reviewers": "node test/evals/run.mjs",
-    "eval:code-reviewer": "node test/evals/code.mjs"
+    "eval:code-reviewer": "node test/evals/code.mjs",
+    "test:mod": "claude plugin validate template/.claude/skills/factory-view && claude plugin test template/.claude/skills/factory-view"
   },
   "engines": {
     "node": ">=18"
