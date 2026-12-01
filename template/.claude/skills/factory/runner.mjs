@@ -108,10 +108,12 @@ export function readFacts(root, config, job) {
     reviews[name] = verdict && checkReview(root, job.id, n, name).ok ? verdict : null;
   }
   const decision = readText(p.decision) ?? '';
+  // Chunks only steer the first build.
+  const firstBuild = job.stage === 'build' && !n;
   return {
     spec: existsSync(p.spec),
-    chunks: buildChunks(readText(p.spec)),
-    chunksDone: chunksDone(build),
+    chunks: firstBuild ? buildChunks(readText(p.spec)) : 0,
+    chunksDone: firstBuild ? chunksDone(build) : [],
     // Prepared too (worktree.mjs): links made and setup run.
     worktree: existsSync(p.worktree) && isReady(p.worktree),
     head,
