@@ -370,7 +370,9 @@ async function perform(ctx, job, action, facts) {
       if (step === 'chunk') ctx.log(id, `building chunk ${action.chunk} of ${action.of}`);
       const ok = await agentStep(ctx, job, {
         agent: 'builder', model, round: step === 'first' || step === 'chunk' ? null : n,
-        prompt: prompts.builder(p, job, base, step, facts.build, action),
+        // Read build.md's existence per attempt: a retry after the first attempt wrote it
+        // must update it, not write it afresh.
+        prompt: () => prompts.builder(p, job, base, step, existsSync(p.build), action),
         done: () => {
           const g = readFacts(root, config, getJob(root, id));
           if (step === 'first') return g.build && g.ahead > 0;
