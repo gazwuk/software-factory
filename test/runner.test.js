@@ -46,9 +46,9 @@ test('nextAction: spec and build stages', () => {
 
 test('nextAction: a first build split into chunks runs each in order, then round 1', () => {
   const build = job({ stage: 'build' });
-  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [] })), { type: 'build', step: 'chunk', chunk: 1, of: 3 });
-  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 1 })), { type: 'build', step: 'chunk', chunk: 2, of: 3 });
-  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 3], build: true, ahead: 2 })), { type: 'build', step: 'chunk', chunk: 2, of: 3 }, 'first missing chunk');
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [] })), { type: 'build', step: 'chunk', chunk: 1, of: 3, last: false });
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 1 })), { type: 'build', step: 'chunk', chunk: 2, of: 3, last: false });
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 3], build: true, ahead: 2 })), { type: 'build', step: 'chunk', chunk: 2, of: 3, last: true }, 'the last missing chunk runs the full checks');
   assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 2, 3], build: true, ahead: 3 })), { type: 'round', n: 1 });
   assert.deepEqual(nextAction(build, facts({ chunks: 1, chunksDone: [] })), { type: 'build', step: 'first' }, 'one chunk is a plain build');
   assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 1, human: true })), { type: 'build', step: 'rework' });
@@ -110,10 +110,10 @@ test('prompts carry the paths usage.mjs reads the job and round from', () => {
     assert.equal(roundOf(prompts.builder(p, j, 'main', step, true), 'factory-builder'), 2, step);
   }
   assert.match(prompts.builder(p, j, 'main', 'review', true), /append a `## Round 2 response` section/);
-  const chunk = prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', true, { chunk: 3, of: 3 });
+  const chunk = prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', true, { chunk: 3, of: 3, last: true });
   assert.equal(roundOf(chunk, 'factory-builder'), null);
   assert.match(chunk, /chunk 3 of 3: build only chunk 3 .*update build\.md with a `## Chunk 3` section.*last chunk: run the full checks/);
-  assert.doesNotMatch(prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', false, { chunk: 1, of: 3 }), /last chunk/);
+  assert.doesNotMatch(prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', false, { chunk: 1, of: 3, last: false }), /last chunk/);
   const review = prompts.reviewer(p, j, 'main', 'code', 2);
   assert.equal(roundOf(review, 'factory-review-code'), 2);
   assert.match(review, /Output: \/repo\/factory\/jobs\/001-x\/round-2\/review-code\.md/);

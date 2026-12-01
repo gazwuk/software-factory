@@ -240,8 +240,8 @@ Takes a request (text) and optionally an issue (number + URL).
    of C: build only chunk K from spec.md's `## Build chunks`, with its tests
    (earlier chunks are committed; build.md says what they did). Commit, write (for
    chunk 1) or update build.md with a `## Chunk K` section, and reply with one
-   line." For the last chunk add "This is the last chunk: run the full checks
-   before your last commit." After each, check the branch head moved and build.md
+   line." For the last chunk still missing (whatever its number) add "This is the
+   last chunk: run the full checks before your last commit." After each, check the branch head moved and build.md
    has a `## Chunk K` heading; if not, treat it as a missing file. Never give one
    builder two chunks, and never resume a chunk's builder for the next one.
 6. **Review round** (see below), starting at round 1.

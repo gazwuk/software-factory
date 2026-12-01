@@ -146,9 +146,9 @@ export function nextAction(job, f) {
         // Human feedback during the chunks hands the rest to the rework builder.
         if (f.chunks > 1 && !f.human) {
           const done = f.chunksDone || [];
-          for (let k = 1; k <= f.chunks; k++) {
-            if (!done.includes(k)) return { type: 'build', step: 'chunk', chunk: k, of: f.chunks };
-          }
+          const missing = Array.from({ length: f.chunks }, (_, i) => i + 1).filter((k) => !done.includes(k));
+          // The builder that finishes the build runs the full checks, whatever its number.
+          if (missing.length) return { type: 'build', step: 'chunk', chunk: missing[0], of: f.chunks, last: missing.length === 1 };
         }
         return f.build && f.ahead > 0 ? { type: 'round', n: 1 } : { type: 'build', step: 'first' };
       }
@@ -198,12 +198,12 @@ export const prompts = {
     'Reply with one line.',
   ].join('\n'),
 
-  builder: (p, job, base, step, built, { chunk, of } = {}) => {
+  builder: (p, job, base, step, built, { chunk, of, last } = {}) => {
     const n = job.round || 0;
     const round = p.round(n);
     const task = {
       first: 'First build: implement the spec with tests, commit on the branch, write build.md, and reply with one line.',
-      chunk: `First build, chunk ${chunk} of ${of}: build only chunk ${chunk} from spec.md's \`## Build chunks\`, with its tests${chunk > 1 ? ' (earlier chunks are committed; build.md says what they did)' : ''}. Commit, ${built ? 'update' : 'write'} build.md with a \`## Chunk ${chunk}\` section, and reply with one line.${chunk === of ? ' This is the last chunk: run the full checks before your last commit.' : ''}`,
+      chunk: `First build, chunk ${chunk} of ${of}: build only chunk ${chunk} from spec.md's \`## Build chunks\`, with its tests${chunk > 1 ? ' (earlier chunks are committed; build.md says what they did)' : ''}. Commit, ${built ? 'update' : 'write'} build.md with a \`## Chunk ${chunk}\` section, and reply with one line.${last ? ' This is the last chunk: run the full checks before your last commit.' : ''}`,
       checkfix: `Check fix: the checks failed on the last commit; the output is in \`${join(round, 'round.md')}\`. Fix the cause, commit, and reply with one line.`,
       review: `Round ${n} reviews are in \`${round}/\`. Address every CHANGES finding, commit, append a \`## Round ${n} response\` section to build.md, and reply with one line.`,
       rework: `Rework: human feedback is in \`${join(round, 'human.md')}\`; read \`decision.md\` and any \`review-*.md\` there too. Address it, commit, append a \`## Round ${n} response\` section to build.md, and reply with one line.`,
