@@ -86,8 +86,7 @@ export function paths(root, job) {
  * `## Build chunks`. 0 or 1 means one builder does the whole first build.
  */
 export function buildChunks(spec) {
-  const body = /^## Build chunks[ \t]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(spec ?? '')?.[1] ?? '';
-  return body.split('\n').filter((line) => /^\d+\.\s/.test(line)).length;
+  return section(spec ?? '', 'Build chunks').split('\n').filter((line) => /^\d+\.\s/.test(line)).length;
 }
 
 /** The chunk numbers build.md records as done, from its `## Chunk <k>` headings. */
@@ -647,8 +646,9 @@ function removeWorktree(ctx, id) {
   }
 }
 
+/** A `## <heading>` section's body. The heading may carry more text (`## Build chunks (3)`). */
 function section(markdown, heading) {
-  const m = new RegExp(`^## ${heading}\\s*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(markdown);
+  const m = new RegExp(`^## ${heading}\\b[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(markdown);
   return m ? m[1].trim() : '';
 }
 

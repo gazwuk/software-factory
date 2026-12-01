@@ -60,6 +60,9 @@ test('buildChunks counts the numbered items under ## Build chunks; chunksDone re
   assert.equal(buildChunks('# X\n\n## Build chunks\n1. a\n2. b\n3. c'), 3, 'last section');
   assert.equal(buildChunks('# X\n\n## Acceptance criteria\n1. a\n'), 0);
   assert.equal(buildChunks(null), 0);
+  assert.equal(buildChunks('## Build chunks (2) — by layer\n1. a\n2. b\n'), 2, 'text after the heading');
+  assert.equal(buildChunks('## Build chunks\r\n1. a\r\n2. b\r\n'), 2, 'CRLF');
+  assert.equal(buildChunks('## Build chunksmith\n1. a\n2. b\n'), 0, 'another heading');
   assert.deepEqual(chunksDone('# Build\n\n## Chunk 1 — model\n…\n## Chunk 2\n…\n## Round 1 response\n'), [1, 2]);
   assert.deepEqual(chunksDone(null), []);
 });
