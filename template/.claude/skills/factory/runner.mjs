@@ -143,7 +143,8 @@ export function nextAction(job, f) {
       if (f.human && !f.responded) return { type: 'build', step: 'rework' };
       if (n === 0) {
         // A big first build runs as chunks, each a fresh builder; build.md records each one.
-        if (f.chunks > 1) {
+        // Human feedback during the chunks hands the rest to the rework builder.
+        if (f.chunks > 1 && !f.human) {
           const done = f.chunksDone || [];
           for (let k = 1; k <= f.chunks; k++) {
             if (!done.includes(k)) return { type: 'build', step: 'chunk', chunk: k, of: f.chunks };

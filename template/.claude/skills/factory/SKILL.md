@@ -726,8 +726,10 @@ Find the active job (stage `spec`, `build`, `review` or `approval`). Leave out a
 - `spec`: `spec.md` exists → step 4 of New job. Otherwise step 3.
 - `build`: worktree missing → recreate it from the existing branch
   (`git worktree add .factory-worktrees/<id> factory/<id>`) and prepare it. If round
-  is 0 and spec.md has build chunks, spawn a builder for the first chunk build.md
-  has no `## Chunk K` heading for; all recorded → review round 1. If round is 0 and
+  is 0, spec.md has build chunks and there's no `round-0/human.md`, spawn a builder
+  for the first chunk build.md has no `## Chunk K` heading for; all recorded →
+  review round 1. (Human feedback during the chunks goes to a rework builder, which
+  finishes the build; after it answers, go to review round 1.) If round is 0 and
   `build.md` exists with commits ahead → review round 1. If round ≥ 1 and build.md has
   a `## Round <round> response` section → review round `round + 1`. Otherwise spawn
   a fresh builder for the current step.
