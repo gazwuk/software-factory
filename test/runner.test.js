@@ -51,6 +51,10 @@ test('nextAction: a first build split into chunks runs each in order, then round
   assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 3], build: true, ahead: 2 })), { type: 'build', step: 'chunk', chunk: 2, of: 3, last: true }, 'the last missing chunk runs the full checks');
   assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 2, 3], build: true, ahead: 3 })), { type: 'round', n: 1 });
   assert.deepEqual(nextAction(build, facts({ chunks: 1, chunksDone: [] })), { type: 'build', step: 'first' }, 'one chunk is a plain build');
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 2], build: true, ahead: 1 })),
+    { type: 'build', step: 'chunk', chunk: 2, of: 3, last: false, redo: true }, 'a heading without its commit');
+  assert.deepEqual(nextAction(build, facts({ chunks: 2, chunksDone: [1, 2], build: true, ahead: 1 })),
+    { type: 'build', step: 'chunk', chunk: 2, of: 2, last: true, redo: true });
   assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 1, human: true })), { type: 'build', step: 'rework' });
   assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 2, human: true, responded: true })), { type: 'round', n: 1 },
     'an answered rework ends the chunks');
@@ -114,6 +118,7 @@ test('prompts carry the paths usage.mjs reads the job and round from', () => {
   assert.equal(roundOf(chunk, 'factory-builder'), null);
   assert.match(chunk, /chunk 3 of 3: build only chunk 3 .*update build\.md with a `## Chunk 3` section.*last chunk: run the full checks/);
   assert.doesNotMatch(prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', false, { chunk: 1, of: 3, last: false }), /last chunk/);
+  assert.match(prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', true, { chunk: 2, of: 3, last: false, redo: true }), /no commit for it is on the branch/);
   const review = prompts.reviewer(p, j, 'main', 'code', 2);
   assert.equal(roundOf(review, 'factory-review-code'), 2);
   assert.match(review, /Output: \/repo\/factory\/jobs\/001-x\/round-2\/review-code\.md/);
