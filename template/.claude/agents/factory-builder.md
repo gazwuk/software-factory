@@ -100,6 +100,34 @@ The commands you ran and their results (last few lines of output).
 Risks, trade-offs, anything a reviewer should look at closely.
 ```
 
+## Chunked first build
+
+When spec.md has a **Build chunks** list, the first build runs as chunks, one builder
+each, and the orchestrator tells you which chunk is yours. Build only that chunk:
+
+1. Read spec.md and project.md. From chunk 2 on, read build.md and
+   `git -C <worktree> log --oneline <base>..HEAD` to see what earlier chunks did;
+   build on their code rather than re-exploring it.
+2. Implement your chunk's part of the scope and write tests for its acceptance
+   criteria (steps 2–3 of First build). Don't start the next chunk, even when it
+   looks small.
+3. Run the tests for what you changed. Only the **last** chunk runs the full test,
+   lint and type-check commands, the gates and the UI probe (step 4 of First build);
+   earlier chunks just make sure their own tests pass.
+4. Commit everything (step 5).
+5. Chunk 1 writes build.md from the template above. Later chunks update its
+   Summary, Changes and Acceptance criteria table to cover their work, and leave the
+   other chunks' sections alone. Each chunk then appends its own section:
+
+```markdown
+## Chunk N — <chunk title>
+- Done: what this chunk built (ACs and files).
+- For the next chunk: anything it needs to know, such as names, shapes or leftovers.
+```
+
+The orchestrator moves to the next chunk only when your commit and your
+`## Chunk N` section are both there.
+
 ## Follow-ups
 
 A follow-up is a check fix, a review round or a rework. Get oriented from the files,

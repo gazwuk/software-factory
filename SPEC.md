@@ -193,8 +193,9 @@ Agent files are prefixed `factory-` so they don't collide with a repo's own agen
 
 ```
 feature
-  → spec-writer                     writes jobs/<id>/spec.md
+  → spec-writer                     writes jobs/<id>/spec.md (with build chunks if it's big)
   → builder (worktree, branch)      writes code + jobs/<id>/build.md, commits
+                                    (big build: a fresh builder per chunk, in order)
   → round.mjs                       runs checks once; fail → builder fixes (≤2 tries) → needs-human
                                     picks reviewers + models → round-N/round.md, round.json
   → selected reviewers in parallel, each writes round-N/review-<name>.md
@@ -273,8 +274,8 @@ own output file. Every agent reads `factory/project.md`.
 
 | Agent | Reads | Writes |
 |---|---|---|
-| spec-writer | request.md, repo | `spec.md`: goal, scope, out of scope, screens and their states, numbered acceptance criteria (user flows as `(flow)` steps) |
-| builder | spec.md, latest round folder (if any), rework note | code + tests in the worktree, commits on `factory/<job-id>`; `build.md`: what changed, how each acceptance criterion is met, test output |
+| spec-writer | request.md, repo | `spec.md`: goal, scope, out of scope, screens and their states, numbered acceptance criteria (user flows as `(flow)` steps), and build chunks when the first build is too big for one builder |
+| builder | spec.md, latest round folder (if any), rework note | code + tests in the worktree, commits on `factory/<job-id>`; `build.md`: what changed, how each acceptance criterion is met, test output, and a `## Chunk N` section per chunk |
 | reviewer-* | spec.md, build.md, round.md (checks + its diff range), probe.md when the probe ran, worktree | `round-N/review-<name>.md`, first line `VERDICT: PASS` or `VERDICT: CHANGES`, then findings |
 | approver | everything in the job folder, diff, final round.md (re-runs checks only if the branch moved) | `decision.md`, first line `APPROVE` or `ESCALATE`, then reasoning |
 | retro | retro.json, everything in the job folder, project.md, config.json | `retro.md`: a cause (one fixed tag) for each item in retro.json's `why`, then lessons aimed at project.md, config, the backlog or a factory agent |
@@ -390,7 +391,21 @@ and UX reviewers' checklists into measurements.
   written: it re-runs the reviewer once, telling it what's missing, and then the job
   goes to needs-human. The orchestrator does the same with the CLI.
 
-**Builder lifecycle:** a fresh builder for every step — first build, each check fix,
+**Build chunks:** a big first build runs as chunks so that no builder carries more
+than one chunk's context. The spec-writer adds `## Build chunks` to spec.md (two to
+five numbered items, in build order, each naming its acceptance criteria and Context
+files, each leaving the branch working) when the build wouldn't fit one builder:
+roughly more than six criteria, several layers, or a long Context list. A fresh
+builder then runs per chunk, in order, on `models.builder`. It reads spec.md, and
+from chunk 2 on build.md and the branch log, builds only its chunk, commits, and
+records a `## Chunk N` section in build.md. Only the last chunk runs the full checks,
+gates and probe. The next chunk starts once the head has moved and its section is
+there (runner: `buildChunks(spec)`, `chunksDone(build)`, step `chunk` in
+`nextAction`). After the last chunk the job goes to review round 1 as usual. One
+job, one branch, one review: chunks only share out the first build. With no section,
+or a single item, one builder does the whole first build.
+
+**Builder lifecycle:** a fresh builder for every step — first build (each chunk of it), each check fix,
 each review round, each rework — never resumed with SendMessage. A resumed builder
 carries the first build's whole context (often 150k+ tokens) into every turn of the
 follow-up, which made follow-ups most of a job's cost. The files (spec.md with its
