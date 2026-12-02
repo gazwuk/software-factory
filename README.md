@@ -164,6 +164,12 @@ The easiest way to get all of that is `/factory backlog <feature>`. It reads the
 asks you up to three questions where the answer would change what gets built,
 suggests a split if the task is too big, and then queues it.
 
+A task that's one pull request's worth can still be too much for one builder to hold
+in its head. When it is, the spec-writer adds a **Build chunks** list to the spec,
+two to five steps in build order. A fresh builder then does each chunk, commits, and
+notes what it did in build.md for the next one, so no builder carries the context of
+the whole build. It's still one job, one branch and one review.
+
 ### The backlog
 
 `factory/backlog.md` is the default queue. An item is a `- [ ]` line plus any
@@ -268,7 +274,7 @@ folder is committed as a record of what happened.
 
 - `maxRounds`: review rounds before a job is handed to you.
 - `models.builder-fix`: the builder's model for fixing failed checks and review
-  findings. The first build and `/factory rework` use `models.builder`.
+  findings. The first build (every chunk of it) and `/factory rework` use `models.builder`.
 - `retro.enabled`: run a [retro](#retros) after each job ships. `/factory retro <id>`
   works either way.
 - `onApprove`: `"merge"` merges into `baseBranch` locally; `"pr"` pushes the branch

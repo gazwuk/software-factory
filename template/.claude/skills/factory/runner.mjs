@@ -81,6 +81,19 @@ export function paths(root, job) {
   };
 }
 
+/**
+ * How many chunks spec.md splits the first build into: the numbered items under
+ * `## Build chunks`. 0 or 1 means one builder does the whole first build.
+ */
+export function buildChunks(spec) {
+  return section(spec ?? '', 'Build chunks').split('\n').filter((line) => /^\d+\.\s/.test(line)).length;
+}
+
+/** The chunk numbers build.md records as done, from its `## Chunk <k>` headings. */
+export function chunksDone(build) {
+  return [...new Set([...(build ?? '').matchAll(/^## Chunk (\d+)\b/gm)].map((m) => Number(m[1])))];
+}
+
 /** What the job's files say about how far it got. */
 export function readFacts(root, config, job) {
   const p = paths(root, job);
@@ -95,8 +108,12 @@ export function readFacts(root, config, job) {
     reviews[name] = verdict && checkReview(root, job.id, n, name).ok ? verdict : null;
   }
   const decision = readText(p.decision) ?? '';
+  // Chunks only steer the first build.
+  const firstBuild = job.stage === 'build' && !n;
   return {
     spec: existsSync(p.spec),
+    chunks: firstBuild ? buildChunks(readText(p.spec)) : 0,
+    chunksDone: firstBuild ? chunksDone(build) : [],
     // Prepared too (worktree.mjs): links made and setup run.
     worktree: existsSync(p.worktree) && isReady(p.worktree),
     head,
@@ -126,7 +143,22 @@ export function nextAction(job, f) {
     case 'build':
       if (!f.worktree) return { type: 'worktree' };
       if (f.human && !f.responded) return { type: 'build', step: 'rework' };
-      if (n === 0) return f.build && f.ahead > 0 ? { type: 'round', n: 1 } : { type: 'build', step: 'first' };
+      if (n === 0) {
+        // A big first build runs as chunks, each a fresh builder; build.md records each one.
+        // Human feedback during the chunks hands the rest to the rework builder.
+        if (f.chunks > 1 && !f.human) {
+          const done = (f.chunksDone || []).filter((k) => k <= f.chunks);
+          const missing = Array.from({ length: f.chunks }, (_, i) => i + 1).filter((k) => !done.includes(k));
+          // Every chunk commits, so more headings than commits means a builder wrote its
+          // heading and stopped before committing: run the latest recorded chunk again.
+          if (done.length > f.ahead) {
+            return { type: 'build', step: 'chunk', chunk: Math.max(...done), of: f.chunks, last: !missing.length, redo: true };
+          }
+          // The builder that finishes the build runs the full checks, whatever its number.
+          if (missing.length) return { type: 'build', step: 'chunk', chunk: missing[0], of: f.chunks, last: missing.length === 1 };
+        }
+        return f.build && f.ahead > 0 ? { type: 'round', n: 1 } : { type: 'build', step: 'first' };
+      }
       return f.responded ? { type: 'round', n: n + 1 } : { type: 'build', step: 'review' };
 
     case 'review': {
@@ -173,11 +205,12 @@ export const prompts = {
     'Reply with one line.',
   ].join('\n'),
 
-  builder: (p, job, base, step, built) => {
+  builder: (p, job, base, step, built, { chunk, of, last, redo } = {}) => {
     const n = job.round || 0;
     const round = p.round(n);
     const task = {
       first: 'First build: implement the spec with tests, commit on the branch, write build.md, and reply with one line.',
+      chunk: `First build, chunk ${chunk} of ${of}: build only chunk ${chunk} from spec.md's \`## Build chunks\`, with its tests${chunk > 1 ? ' (earlier chunks are committed; build.md says what they did)' : ''}. Commit, ${built ? 'update' : 'write'} build.md with a \`## Chunk ${chunk}\` section, and reply with one line.${redo ? ` build.md already has a \`## Chunk ${chunk}\` section, but no commit for it is on the branch: check the worktree, finish and commit the chunk, and correct that section.` : ''}${last ? ' This is the last chunk: run the full checks before your last commit.' : ''}`,
       checkfix: `Check fix: the checks failed on the last commit; the output is in \`${join(round, 'round.md')}\`. Fix the cause, commit, and reply with one line.`,
       review: `Round ${n} reviews are in \`${round}/\`. Address every CHANGES finding, commit, append a \`## Round ${n} response\` section to build.md, and reply with one line.`,
       rework: `Rework: human feedback is in \`${join(round, 'human.md')}\`; read \`decision.md\` and any \`review-*.md\` there too. Address it, commit, append a \`## Round ${n} response\` section to build.md, and reply with one line.`,
@@ -333,21 +366,26 @@ async function perform(ctx, job, action, facts) {
     case 'build': {
       const { step } = action;
       const before = facts.head;
-      const model = step === 'first' || step === 'rework'
+      const model = step === 'first' || step === 'chunk' || step === 'rework'
         ? config.models.builder
         : config.models['builder-fix'] || config.models.builder;
+      if (step === 'chunk') ctx.log(id, `building chunk ${action.chunk} of ${action.of}`);
       const ok = await agentStep(ctx, job, {
-        agent: 'builder', model, round: step === 'first' ? null : n,
-        prompt: prompts.builder(p, job, base, step, facts.build),
+        agent: 'builder', model, round: step === 'first' || step === 'chunk' ? null : n,
+        // Read build.md's existence per attempt: a retry after the first attempt wrote it
+        // must update it, not write it afresh.
+        prompt: () => prompts.builder(p, job, base, step, existsSync(p.build), action),
         done: () => {
           const g = readFacts(root, config, getJob(root, id));
           if (step === 'first') return g.build && g.ahead > 0;
+          if (step === 'chunk') return g.head !== before && g.chunksDone.includes(action.chunk);
           return g.head !== before && (step === 'checkfix' || g.responded);
         },
       });
       if (!ok) {
         const what = {
           first: 'the builder wrote no build.md or made no commits',
+          chunk: `the builder didn't commit and record chunk ${action.chunk} in build.md`,
           checkfix: `the builder made no commits to fix the round ${n} checks`,
           review: `the builder didn't commit and answer round ${n} in build.md`,
           rework: `the builder didn't commit and answer the rework in build.md`,
@@ -618,8 +656,9 @@ function removeWorktree(ctx, id) {
   }
 }
 
+/** A `## <heading>` section's body. The heading may carry more text (`## Build chunks (3)`). */
 function section(markdown, heading) {
-  const m = new RegExp(`^## ${heading}\\s*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(markdown);
+  const m = new RegExp(`^## ${heading}\\b[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(markdown);
   return m ? m[1].trim() : '';
 }
 

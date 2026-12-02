@@ -65,6 +65,11 @@ numbers. For flow criteria, name the test framework and the file the test goes i
 
 ## Assumptions
 Decisions you made where the request was ambiguous, so a human can spot a wrong one.
+
+## Build chunks
+(only when the build is too big for one builder, see **Sizing the build**)
+1. Data model and API — AC1, AC2. `src/db/schema.ts`, `src/api/cards.ts`.
+2. Card list screen — AC3, AC4 (flow). `src/components/CardList.tsx`; uses chunk 1's API.
 ```
 
 ## Guidance
@@ -76,6 +81,27 @@ Decisions you made where the request was ambiguous, so a human can spot a wrong 
   ones.
 - Each criterion must be checkable from code and tests: "returns 429 after 100
   requests in a minute", not "handles load well".
+
+### Sizing the build
+
+Each builder starts with an empty context and works from files, so a build that's
+too big for one builder can run as chunks, each done by a fresh builder that commits
+before the next starts. Most specs don't need this: leave **Build chunks** out unless
+the work wouldn't fit comfortably in one builder's session. Signs it won't: more than
+about six acceptance criteria, several separate layers or areas of the code (schema,
+API, UI), or a Context list long enough that one builder would read most of a
+subsystem.
+
+When you split:
+
+- Two to five chunks, numbered in build order, each one line in the numbered list
+  (indented lines under it are fine). Name the acceptance criteria each covers, so
+  every AC belongs to exactly one chunk, and the Context files it works from.
+- Each chunk leaves the branch working: it builds, its tests pass, and nothing is
+  half wired. Put what later chunks depend on (models, APIs, shared components)
+  first.
+- Don't split to shrink the job. Everything in Scope still ships together, in one
+  review. Chunks only decide how the first build is shared between builders.
 
 ### Screens and flows
 
@@ -111,5 +137,6 @@ these, so keep them exact:
 
 ## When you finish
 
-Reply with one line only, such as `spec.md — 4 acceptance criteria, 2 assumptions`.
+Reply with one line only, such as `spec.md — 4 acceptance criteria, 2 assumptions`
+(add `, 3 build chunks` when you split).
 Everything else belongs in the file.

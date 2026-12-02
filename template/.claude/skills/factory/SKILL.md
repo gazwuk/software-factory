@@ -143,7 +143,7 @@ Use the Agent tool (called Task in older Claude Code versions) with
 | Agent | subagent_type | model |
 |---|---|---|
 | spec-writer | `factory-spec-writer` | `config.models["spec-writer"]` |
-| builder (first build, rework) | `factory-builder` | `config.models.builder` |
+| builder (first build or a chunk of it, rework) | `factory-builder` | `config.models.builder` |
 | builder (check or review fixes) | `factory-builder` | `config.models["builder-fix"]`, else `config.models.builder` |
 | reviewer `<name>` | `factory-review-<name>` | the `model` round.mjs chose for it |
 | approver | `factory-approver` | `config.models.approver` |
@@ -153,7 +153,7 @@ If a subagent type isn't found (for example, a reviewer added during this sessio
 spawn a general-purpose agent instead and paste the body of
 `.claude/agents/factory-<agent>.md` at the top of its prompt.
 
-**Spawn a fresh builder for every builder step** — the first build, each check fix,
+**Spawn a fresh builder for every builder step** — the first build (each chunk of it), each check fix,
 each review round and each rework. Never resume an earlier builder with SendMessage:
 its context still holds everything the first build read, so every turn of a
 follow-up re-reads it, and that is most of a job's cost. The files (spec.md,
@@ -233,6 +233,17 @@ Takes a request (text) and optionally an issue (number + URL).
    on the branch and writes `build.md`. Check that `build.md` exists and the branch has commits ahead of
    baseBranch (`git rev-list --count <base>..factory/<id>`); if not, treat as a
    missing file.
+
+   **Chunks.** If spec.md has a `## Build chunks` section with two or more numbered
+   items (lines starting `1. `, `2. `, …), run the first build as chunks instead:
+   for each chunk K of C in order, spawn a fresh builder with "First build, chunk K
+   of C: build only chunk K from spec.md's `## Build chunks`, with its tests
+   (earlier chunks are committed; build.md says what they did). Commit, write (for
+   chunk 1) or update build.md with a `## Chunk K` section, and reply with one
+   line." For the last chunk still missing (whatever its number) add "This is the
+   last chunk: run the full checks before your last commit." After each, check the branch head moved and build.md
+   has a `## Chunk K` heading; if not, treat it as a missing file. Never give one
+   builder two chunks, and never resume a chunk's builder for the next one.
 6. **Review round** (see below), starting at round 1.
 
 Whenever a job with an `issue` changes to `needs-human`, comment on the issue (see
@@ -714,7 +725,13 @@ Find the active job (stage `spec`, `build`, `review` or `approval`). Leave out a
 
 - `spec`: `spec.md` exists → step 4 of New job. Otherwise step 3.
 - `build`: worktree missing → recreate it from the existing branch
-  (`git worktree add .factory-worktrees/<id> factory/<id>`) and prepare it. If round is 0 and
+  (`git worktree add .factory-worktrees/<id> factory/<id>`) and prepare it. If round
+  is 0, spec.md has build chunks and there's no `round-0/human.md`, spawn a builder
+  for the first chunk build.md has no `## Chunk K` heading for; all recorded →
+  review round 1. If build.md has more chunk headings than the branch has commits
+  ahead of baseBranch, a builder stopped before committing: spawn one for the
+  latest recorded chunk again, telling it its section is there but its commit isn't. (Human feedback during the chunks goes to a rework builder, which
+  finishes the build; after it answers, go to review round 1.) If round is 0 and
   `build.md` exists with commits ahead → review round 1. If round ≥ 1 and build.md has
   a `## Round <round> response` section → review round `round + 1`. Otherwise spawn
   a fresh builder for the current step.

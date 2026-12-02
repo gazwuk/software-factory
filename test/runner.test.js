@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { agentTools, nextAction, paths, prBody, prompts, readFacts, reconcile } from '../template/.claude/skills/factory/runner.mjs';
+import { agentTools, buildChunks, chunksDone, nextAction, paths, prBody, prompts, readFacts, reconcile } from '../template/.claude/skills/factory/runner.mjs';
 import { checkReview } from '../template/.claude/skills/factory/probe.mjs';
 import { lockPath, tryLock, unlock } from '../template/.claude/skills/factory/board.mjs';
 import { describe, preflight } from '../template/.claude/skills/factory/harness/claude-code.mjs';
@@ -42,6 +42,36 @@ test('nextAction: spec and build stages', () => {
   assert.deepEqual(nextAction(job({ stage: 'build', round: 1 }), facts({ build: true, human: true })), { type: 'build', step: 'rework' });
   assert.deepEqual(nextAction(job({ stage: 'build', round: 0 }), facts({ build: true, ahead: 1, human: true })), { type: 'build', step: 'rework' });
   assert.deepEqual(nextAction(job({ stage: 'build', round: 0 }), facts({ build: true, ahead: 1, human: true, responded: true })), { type: 'round', n: 1 });
+});
+
+test('nextAction: a first build split into chunks runs each in order, then round 1', () => {
+  const build = job({ stage: 'build' });
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [] })), { type: 'build', step: 'chunk', chunk: 1, of: 3, last: false });
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 1 })), { type: 'build', step: 'chunk', chunk: 2, of: 3, last: false });
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 3], build: true, ahead: 2 })), { type: 'build', step: 'chunk', chunk: 2, of: 3, last: true }, 'the last missing chunk runs the full checks');
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 2, 3], build: true, ahead: 3 })), { type: 'round', n: 1 });
+  assert.deepEqual(nextAction(build, facts({ chunks: 1, chunksDone: [] })), { type: 'build', step: 'first' }, 'one chunk is a plain build');
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1, 2], build: true, ahead: 1 })),
+    { type: 'build', step: 'chunk', chunk: 2, of: 3, last: false, redo: true }, 'a heading without its commit');
+  assert.deepEqual(nextAction(build, facts({ chunks: 2, chunksDone: [1, 2], build: true, ahead: 1 })),
+    { type: 'build', step: 'chunk', chunk: 2, of: 2, last: true, redo: true });
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 1, human: true })), { type: 'build', step: 'rework' });
+  assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 2, human: true, responded: true })), { type: 'round', n: 1 },
+    'an answered rework ends the chunks');
+  assert.deepEqual(nextAction(job({ stage: 'build', round: 1 }), facts({ chunks: 3, chunksDone: [], build: true, ahead: 2 })), { type: 'build', step: 'review' }, 'chunks are for the first build only');
+});
+
+test('buildChunks counts the numbered items under ## Build chunks; chunksDone reads build.md', () => {
+  const spec = '# X\n\n## Acceptance criteria\n1. a\n2. b\n\n## Build chunks\n1. Model — AC1.\n   detail\n2. UI — AC2.\n\n## Assumptions\n1. none\n';
+  assert.equal(buildChunks(spec), 2);
+  assert.equal(buildChunks('# X\n\n## Build chunks\n1. a\n2. b\n3. c'), 3, 'last section');
+  assert.equal(buildChunks('# X\n\n## Acceptance criteria\n1. a\n'), 0);
+  assert.equal(buildChunks(null), 0);
+  assert.equal(buildChunks('## Build chunks (2) — by layer\n1. a\n2. b\n'), 2, 'text after the heading');
+  assert.equal(buildChunks('## Build chunks\r\n1. a\r\n2. b\r\n'), 2, 'CRLF');
+  assert.equal(buildChunks('## Build chunksmith\n1. a\n2. b\n'), 0, 'another heading');
+  assert.deepEqual(chunksDone('# Build\n\n## Chunk 1 — model\n…\n## Chunk 2\n…\n## Round 1 response\n'), [1, 2]);
+  assert.deepEqual(chunksDone(null), []);
 });
 
 test('nextAction: checks, check fixes and their limit', () => {
@@ -84,6 +114,11 @@ test('prompts carry the paths usage.mjs reads the job and round from', () => {
     assert.equal(roundOf(prompts.builder(p, j, 'main', step, true), 'factory-builder'), 2, step);
   }
   assert.match(prompts.builder(p, j, 'main', 'review', true), /append a `## Round 2 response` section/);
+  const chunk = prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', true, { chunk: 3, of: 3, last: true });
+  assert.equal(roundOf(chunk, 'factory-builder'), null);
+  assert.match(chunk, /chunk 3 of 3: build only chunk 3 .*update build\.md with a `## Chunk 3` section.*last chunk: run the full checks/);
+  assert.doesNotMatch(prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', false, { chunk: 1, of: 3, last: false }), /last chunk/);
+  assert.match(prompts.builder(p, { ...j, round: 0 }, 'main', 'chunk', true, { chunk: 2, of: 3, last: false, redo: true }), /no commit for it is on the branch/);
   const review = prompts.reviewer(p, j, 'main', 'code', 2);
   assert.equal(roundOf(review, 'factory-review-code'), 2);
   assert.match(review, /Output: \/repo\/factory\/jobs\/001-x\/round-2\/review-code\.md/);
