@@ -155,6 +155,7 @@ Agent files are prefixed `factory-` so they don't collide with a repo's own agen
     "approver": "opus",
     "retro": "sonnet"
   },
+  "effort": { "builder": "high", "builder-fix": "medium", "retro": "low" },
   "retro": { "enabled": true },
   "reviewers": {
     "security": { "model": "sonnet", "enabled": true,
@@ -170,6 +171,11 @@ Agent files are prefixed `factory-` so they don't collide with a repo's own agen
   `gh pr create`, job ends at `pr-open`).
 - Models live here, not in agent frontmatter, so tuning survives `update`. The
   orchestrator passes the model when spawning each agent.
+- `effort` (optional): reasoning effort per stage, keyed like `models`: `low`,
+  `medium`, `high`, `xhigh` or `max`. A stage left out runs at the harness default.
+  `builder-fix` falls back to `builder`, as its model does. Reviewers take
+  `reviewers.<key>.effort`, plus `escalateEffort` alongside `escalateModel` (else
+  their `effort`). The runner refuses to start on an unknown level.
 - Each key in `reviewers` maps to `.claude/agents/factory-review-<key>.md`.
 - `checks`: name → shell command, run in the worktree by `round.mjs` before every
   review round. Written by `/factory setup`. A check can instead be a gate that sees
@@ -454,10 +460,11 @@ always matches the repo's skill and agents.
   resumes from the files. The board keeps only what files can't show: check-fix
   attempts, in `job.runner.checkFixes`.
 - **Agents** run through a harness module, `harness/<config.runner.harness>.mjs`. It
-  exports `runAgent({ root, agent, model, prompt, tools, options, signal, onActivity })` →
-  `{ ok, sessionId, error, reply, usage }` and optionally `preflight(options)`.
+  exports `runAgent({ root, agent, model, effort, prompt, tools, options, signal, onActivity })` →
+  `{ ok, sessionId, error, reply, usage }` and optionally `preflight(options, needs)`
+  (`needs.effort`: config sets an effort level). `effort` is null when unset.
   `onActivity(text)` gets one line per tool call as it happens. `claude-code`
-  runs `claude -p --agent factory-<name> --model <m> --output-format stream-json
+  runs `claude -p --agent factory-<name> --model <m> [--effort <e>] --output-format stream-json
   --verbose --permission-mode <mode> --allowedTools <the agent's tools:>` from the repo root,
   with the prompt on stdin. Prompts are the ones SKILL.md gives. A fresh agent for
   every step, never resumed. An agent that doesn't write its file runs once more, then

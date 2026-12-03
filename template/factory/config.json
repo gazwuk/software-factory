@@ -35,6 +35,7 @@
     "approver": "opus",
     "retro": "sonnet"
   },
+  "effort": {},
   "retro": {
     "enabled": true
   },

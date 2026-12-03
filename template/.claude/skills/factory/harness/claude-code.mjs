@@ -11,8 +11,11 @@ import { join } from 'node:path';
 // The flags runAgent passes. Older Claude Code versions lack some of them.
 const NEEDED = ['--agent', '--output-format', 'stream-json', '--verbose', '--allowedTools', '--permission-mode'];
 
-/** Returns why agents can't run (claude is missing, or too old for these flags), or null. */
-export function preflight(options = {}) {
+/**
+ * Returns why agents can't run (claude is missing, or too old for these flags), or null.
+ * `needs.effort` is true when config sets an effort level, so --effort must be there too.
+ */
+export function preflight(options = {}, needs = {}) {
   const [command, ...pre] = [].concat(options.command || 'claude');
   const shown = [command, ...pre].join(' ');
   // Through a file: claude can exit before a pipe takes all of its --help.
@@ -28,13 +31,14 @@ export function preflight(options = {}) {
     closeSync(fd);
     rmSync(dir, { recursive: true, force: true });
   }
-  const missing = [...NEEDED, options.permissionMode || 'dontAsk'].filter((flag) => !new RegExp(`${flag}(?![\\w-])`).test(help));
+  const missing = [...NEEDED, ...(needs.effort ? ['--effort'] : []), options.permissionMode || 'dontAsk'].filter((flag) => !new RegExp(`${flag}(?![\\w-])`).test(help));
   return missing.length ? `${shown} doesn't support ${missing.join(', ')}. Update Claude Code (\`claude update\`).` : null;
 }
 
 /**
  * Runs `agent` (e.g. "builder", for .claude/agents/factory-builder.md) on `model`
- * with `prompt`, from the repo root. `tools` are the tools the agent may use without
+ * with `prompt`, from the repo root. `effort` (low…max) sets the reasoning effort;
+ * null leaves Claude Code's default. `tools` are the tools the agent may use without
  * asking; `options` is config.runner (`command` overrides the claude binary, as a
  * string or an argv array). Aborting `signal` kills the agent. `onSpawn(pid)` gets the
  * agent's process group, so a runner that crashes can have it stopped later.
@@ -45,12 +49,13 @@ export function preflight(options = {}) {
  * where `reply` is the agent's final message and `models` has usage.mjs's per-model
  * token shape.
  */
-export async function runAgent({ root, agent, model, prompt, tools = [], options = {}, signal, onSpawn, onActivity }) {
+export async function runAgent({ root, agent, model, effort = null, prompt, tools = [], options = {}, signal, onSpawn, onActivity }) {
   const [command, ...pre] = [].concat(options.command || 'claude');
   const args = [
     ...pre, '-p', '--agent', `factory-${agent}`, '--model', model, '--output-format', 'stream-json', '--verbose',
     '--permission-mode', options.permissionMode || 'dontAsk',
   ];
+  if (effort) args.push('--effort', effort);
   if (tools.length) args.push('--allowedTools', tools.join(','));
 
   let result = null;

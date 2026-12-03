@@ -25,7 +25,7 @@ test('globMatch handles **, *, braces and bare file names', () => {
 });
 
 const CONFIG = {
-  security: { model: 'sonnet', escalateModel: 'opus', escalatePaths: ['**/auth/**'] },
+  security: { model: 'sonnet', effort: 'medium', escalateModel: 'opus', escalateEffort: 'high', escalatePaths: ['**/auth/**'] },
   ui: { model: 'sonnet', paths: ['*.css'] },
   code: { model: 'sonnet' },
 };
@@ -46,11 +46,15 @@ test('round 1 runs reviewers whose paths match, and escalates by path', () => {
   const plain = select({ changes: { mb: ['src/api.js'] } });
   assert.equal(plain.code.run, true);
   assert.equal(plain.security.model, 'sonnet');
+  assert.equal(plain.security.effort, 'medium');
+  assert.equal(plain.code.effort, null, 'no effort set leaves the default');
+  assert.equal(plain.ui.effort, null);
   assert.equal(plain.ui.run, false);
   assert.match(plain.ui.reason, /no changed files match/);
 
   const auth = select({ changes: { mb: ['src/auth/login.js', 'web/app.css'] } });
   assert.equal(auth.security.model, 'opus');
+  assert.equal(auth.security.effort, 'high');
   assert.match(auth.security.reason, /src\/auth\/login\.js/);
   assert.equal(auth.ui.run, true);
   assert.equal(auth.ui.since, 'mb');

@@ -2,7 +2,7 @@
 // prompt from stdin, writes the file that agent would write, and prints stream-json
 // events (one tool call, then the result).
 //
-// Env: FAKE_LOG=<file> appends one JSON line per run ({ agent, model, args }).
+// Env: FAKE_LOG=<file> appends one JSON line per run ({ agent, model, effort, args }).
 //      FAKE_BUILDER_HANG=<marker> makes the first builder run hang until killed.
 //      FAKE_CHANGES_ONCE=<marker> makes the first code review ask for changes.
 //      FAKE_REVIEWS=<dir> makes reviewer <name> write <dir>/review-<name>.md, if it exists.
@@ -14,7 +14,7 @@ import { basename, join } from 'node:path';
 
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
-  console.log('  --agent <agent>\n  --allowedTools <tools...>\n  --output-format <format> "json" or "stream-json"\n  --permission-mode <mode> (choices: "default", "dontAsk")\n  --verbose');
+  console.log('  --agent <agent>\n  --effort <level>\n  --allowedTools <tools...>\n  --output-format <format> "json" or "stream-json"\n  --permission-mode <mode> (choices: "default", "dontAsk")\n  --verbose');
   process.exit(0);
 }
 const flag = (name) => args[args.indexOf(name) + 1];
@@ -23,7 +23,7 @@ const prompt = readFileSync(0, 'utf8');
 const line = (label) => new RegExp(`^- ${label}[^:]*: (\\S+)`, 'm').exec(prompt)?.[1];
 const once = (marker) => marker && !existsSync(marker) && (writeFileSync(marker, ''), true);
 
-if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ agent, model: flag('--model'), args })}\n`);
+if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ agent, model: flag('--model'), effort: args.includes('--effort') ? flag('--effort') : null, args })}\n`);
 
 // One tool call, as stream-json reports it.
 console.log(JSON.stringify({ type: 'assistant', parent_tool_use_id: null, message: { content: [
