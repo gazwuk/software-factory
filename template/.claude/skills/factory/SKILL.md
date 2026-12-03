@@ -138,16 +138,17 @@ request
 ## Spawning agents
 
 Use the Agent tool (called Task in older Claude Code versions) with
-`subagent_type: "factory-<agent>"` and `model` from config:
+`subagent_type: "factory-<agent>"`, `model` from config, and `effort` from config
+when it sets one (leave `effort` out when it doesn't):
 
-| Agent | subagent_type | model |
-|---|---|---|
-| spec-writer | `factory-spec-writer` | `config.models["spec-writer"]` |
-| builder (first build or a chunk of it, rework) | `factory-builder` | `config.models.builder` |
-| builder (check or review fixes) | `factory-builder` | `config.models["builder-fix"]`, else `config.models.builder` |
-| reviewer `<name>` | `factory-review-<name>` | the `model` round.mjs chose for it |
-| approver | `factory-approver` | `config.models.approver` |
-| retro | `factory-retro` | `config.models.retro`, else `sonnet` |
+| Agent | subagent_type | model | effort |
+|---|---|---|---|
+| spec-writer | `factory-spec-writer` | `config.models["spec-writer"]` | `config.effort["spec-writer"]` |
+| builder (first build or a chunk of it, rework) | `factory-builder` | `config.models.builder` | `config.effort.builder` |
+| builder (check or review fixes) | `factory-builder` | `config.models["builder-fix"]`, else `config.models.builder` | `config.effort["builder-fix"]`, else `config.effort.builder` |
+| reviewer `<name>` | `factory-review-<name>` | the `model` round.mjs chose for it | the `effort` round.mjs chose for it |
+| approver | `factory-approver` | `config.models.approver` | `config.effort.approver` |
+| retro | `factory-retro` | `config.models.retro`, else `sonnet` | `config.effort.retro` |
 
 If a subagent type isn't found (for example, a reviewer added during this session),
 spawn a general-purpose agent instead and paste the body of
@@ -276,10 +277,10 @@ note `worktree setup failed: <error>`.
      one line." Then run round.mjs
      again. The stage stays `review` meanwhile. After two failed fix attempts, stage
      `needs-human`, note `checks still failing: <failed>`.
-   - `"ok": true` → `run` lists the reviewers to spawn, each with its model; `skipped`
+   - `"ok": true` → `run` lists the reviewers to spawn, each with its model and effort; `skipped`
      the ones to set `SKIPPED` on the board now. If `run` is empty, go to **Approval**.
 3. Spawn every reviewer in `run` **in a single message**, so they run in parallel,
-   each on the model round.mjs gave it. Each gets: reviewer contract path, job folder,
+   each on the model and effort round.mjs gave it. Each gets: reviewer contract path, job folder,
    `spec.md`, `build.md`, `project.md`, the worktree, `round-N/round.md`, round
    number, and its output path `round-N/review-<name>.md`.
 4. As each reviewer finishes, read its verdict and update the board.
@@ -757,7 +758,7 @@ active.
 2. If `decision.md` exists, move it to `round-N/decision.md` so history is kept.
 3. Set `roundLimit` = N + `config.maxRounds`, `decision` = null, clear `note`, stage
    `build`.
-4. Recreate the worktree if it's gone, and prepare it. Spawn a fresh builder on `config.models.builder`
+4. Recreate the worktree if it's gone, and prepare it. Spawn a fresh builder on `config.models.builder` (and `config.effort.builder`)
    (human feedback is often a real bug to track down, so not the fix model): "Rework:
    human feedback is in `<abs round-N>/human.md`; read `decision.md` and any
    `review-*.md` there too. Address it, commit, append a `## Round N response`

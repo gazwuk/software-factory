@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { agentTools, buildChunks, chunksDone, nextAction, paths, prBody, prompts, readFacts, reconcile } from '../template/.claude/skills/factory/runner.mjs';
+import { agentTools, buildChunks, chunksDone, nextAction, paths, prBody, prompts, readFacts, reconcile, stageOf } from '../template/.claude/skills/factory/runner.mjs';
 import { checkReview } from '../template/.claude/skills/factory/probe.mjs';
 import { lockPath, tryLock, unlock } from '../template/.claude/skills/factory/board.mjs';
 import { describe, preflight } from '../template/.claude/skills/factory/harness/claude-code.mjs';
@@ -24,10 +24,10 @@ const facts = (over = {}) => ({
   round: null, reviews: {}, decision: null, reason: null, ...over,
 });
 const job = (over = {}) => ({ id: '001-x', stage: 'spec', round: 0, roundLimit: 2, reviewers: ['code', 'ui'], ...over });
-const roundJson = (n, { ok = true, sha = 'h1', run = { code: 'sonnet' }, failed = [] } = {}) => ({
+const roundJson = (n, { ok = true, sha = 'h1', run = { code: 'sonnet' }, failed = [], effort = null } = {}) => ({
   round: n, sha,
   checks: { ok, dirty: false, results: [{ name: 'test', exit: failed.includes('test') ? 1 : 0 }] },
-  reviewers: ok ? { code: { run: 'code' in run, model: run.code || null }, ui: { run: false, model: null } } : null,
+  reviewers: ok ? { code: { run: 'code' in run, model: run.code || null, effort: effort || null }, ui: { run: false, model: null } } : null,
 });
 
 test('nextAction: spec and build stages', () => {
@@ -86,7 +86,8 @@ test('nextAction: checks, check fixes and their limit', () => {
 test('nextAction: reviews, rounds and approval', () => {
   const review = (over) => job({ stage: 'review', round: 1, ...over });
   const r1 = roundJson(1);
-  assert.deepEqual(nextAction(review(), facts({ round: r1 })), { type: 'review', n: 1, reviewers: [{ name: 'code', model: 'sonnet' }] });
+  assert.deepEqual(nextAction(review(), facts({ round: r1 })), { type: 'review', n: 1, reviewers: [{ name: 'code', model: 'sonnet', effort: null }] });
+  assert.deepEqual(nextAction(review(), facts({ round: roundJson(1, { effort: 'high' }) })).reviewers, [{ name: 'code', model: 'sonnet', effort: 'high' }]);
   assert.deepEqual(nextAction(review(), facts({ round: r1, reviews: { code: 'PASS' } })), { type: 'stage', stage: 'approval' });
   assert.deepEqual(nextAction(review(), facts({ round: r1, reviews: { code: 'CHANGES' } })), { type: 'stage', stage: 'build' });
   assert.deepEqual(nextAction(review({ round: 2 }), facts({ round: roundJson(2), reviews: { code: 'CHANGES' } })),
@@ -99,6 +100,14 @@ test('nextAction: reviews, rounds and approval', () => {
   assert.deepEqual(nextAction(approval, facts({ decision: 'ESCALATE', reason: 'touches auth' })),
     { type: 'needs-human', note: 'touches auth', decision: 'ESCALATE' });
   for (const stage of ['needs-human', 'merged', 'pr-open', 'failed']) assert.equal(nextAction(job({ stage }), facts()), null);
+});
+
+test('stageOf gives a stage its model and effort, falling back stage by stage', () => {
+  const config = { models: { builder: 'opus', 'builder-fix': 'sonnet', approver: 'opus' }, effort: { builder: 'high', approver: 'max' } };
+  assert.deepEqual(stageOf(config, 'builder'), { model: 'opus', effort: 'high' });
+  assert.deepEqual(stageOf(config, 'builder-fix', 'builder'), { model: 'sonnet', effort: 'high' });
+  assert.deepEqual(stageOf({ ...config, effort: { ...config.effort, 'builder-fix': 'low' } }, 'builder-fix', 'builder'), { model: 'sonnet', effort: 'low' });
+  assert.deepEqual(stageOf({ models: config.models }, 'approver'), { model: 'opus', effort: null }, 'no effort map leaves the default');
 });
 
 // ---------- prompts and agents ----------
@@ -151,6 +160,10 @@ test('preflight checks the claude command supports the flags the runner passes',
   assert.equal(preflight({ command: [process.execPath, join(dir, 'old.mjs')] }),
     `${process.execPath} ${join(dir, 'old.mjs')} doesn't support --agent, stream-json, --verbose, --allowedTools, dontAsk. Update Claude Code (\`claude update\`).`);
   assert.match(preflight({ command: '/nonexistent/claude' }), /--help` failed \(ENOENT\)/);
+  assert.equal(preflight({ command: [process.execPath, FAKE] }, { effort: true }), null);
+  writeFileSync(join(dir, 'noeffort.mjs'), "console.log('  --agent <a>\\n  --output-format <f> stream-json\\n  --verbose\\n  --allowedTools <t>\\n  --permission-mode <m> dontAsk')");
+  assert.equal(preflight({ command: [process.execPath, join(dir, 'noeffort.mjs')] }), null, '--effort is only needed when config sets one');
+  assert.match(preflight({ command: [process.execPath, join(dir, 'noeffort.mjs')] }, { effort: true }), /doesn't support --effort\./);
 });
 
 test('describe turns a tool call into one short line', () => {
@@ -253,6 +266,7 @@ test('run --parallel 2 takes two backlog items to merge, writing the usual job f
   // Each agent got exactly its own tools, without prompts.
   const builder = log(dir).find((l) => l.agent === 'builder');
   assert.equal(builder.model, 'opus');
+  assert.ok(!builder.args.includes('--effort'), 'no effort configured, so none is passed');
   assert.deepEqual(builder.args.slice(builder.args.indexOf('--permission-mode'), builder.args.indexOf('--permission-mode') + 4),
     ['--permission-mode', 'dontAsk', '--allowedTools', 'Read,Grep,Glob,Bash,Write,Edit']);
   assert.ok(!existsSync(join(dir, 'factory/.locks/runner')), 'locks are released');
@@ -319,6 +333,10 @@ test('new worktrees get the linked files and setup command; a failing setup need
 
 test('a review asking for changes gets a second round on the fix model', async () => {
   const dir = factoryRepo({ items: ['Add delta'] });
+  const cfg = JSON.parse(readFileSync(join(dir, 'factory/config.json'), 'utf8'));
+  cfg.effort = { builder: 'high', retro: 'low' };
+  cfg.reviewers.code.effort = 'medium';
+  writeFileSync(join(dir, 'factory/config.json'), JSON.stringify(cfg));
   const { code, out } = await runCli(dir, ['run'], { FAKE_CHANGES_ONCE: join(dir, 'changed') });
   assert.equal(code, 0, out);
   const [j] = board(dir).jobs;
@@ -329,12 +347,18 @@ test('a review asking for changes gets a second round on the fix model', async (
   ]);
   const builders = log(dir).filter((l) => l.agent === 'builder');
   assert.deepEqual(builders.map((b) => b.model), ['opus', 'sonnet']);
+  assert.deepEqual(builders.map((b) => b.effort), ['high', 'high'], 'builder-fix effort falls back to builder');
+  assert.deepEqual(log(dir).filter((l) => l.agent === 'review-code').map((r) => r.effort), ['medium', 'medium']);
+  assert.equal(log(dir).find((l) => l.agent === 'review-security').effort, null);
+  assert.match(out, /builder started \(opus, high effort\)/);
+  assert.match(out, /reviewers: .*code \(sonnet, medium effort\)/);
   assert.match(readFileSync(join(dir, 'factory/jobs/001-add-delta/build.md'), 'utf8'), /## Round 1 response/);
 
   // Not a clean job, so the retro agent explains it, after the ship, and it's committed.
   const agents = log(dir);
   assert.equal(agents.at(-1).agent, 'retro');
   assert.equal(agents.at(-1).model, 'sonnet');
+  assert.equal(agents.at(-1).effort, 'low');
   assert.deepEqual(agents.at(-1).args.slice(agents.at(-1).args.indexOf('--allowedTools'), agents.at(-1).args.indexOf('--allowedTools') + 2),
     ['--allowedTools', 'Read,Grep,Glob,Bash,Write']);
   const facts = JSON.parse(readFileSync(join(dir, 'factory/jobs/001-add-delta/retro.json'), 'utf8'));
@@ -410,6 +434,13 @@ test('run refuses an unconfigured repo and a second runner', async () => {
   let r = await runCli(dir, ['run']);
   assert.equal(r.code, 1);
   assert.match(r.out, /run \/factory setup/);
+
+  const cfg = JSON.parse(readFileSync(join(dir, 'factory/config.json'), 'utf8'));
+  cfg.effort = { builder: 'extreme' };
+  writeFileSync(join(dir, 'factory/config.json'), JSON.stringify(cfg));
+  r = await runCli(dir, ['run']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /effort\["builder"\] \(factory\/config\.json\) is "extreme"; use one of low, medium, high, xhigh, max\./);
 
   execFileSync('mkdir', ['-p', join(dir, 'factory/.locks/runner')]);
   writeFileSync(join(dir, 'factory/.locks/runner/pid'), String(process.pid));

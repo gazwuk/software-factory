@@ -261,6 +261,7 @@ folder is committed as a record of what happened.
   "ui": { "serve": "npm run dev -- --port {port}", "url": "http://localhost:{port}",
           "viewports": [320, 768, 1280], "themes": ["light", "dark"] },
   "models": { "spec-writer": "opus", "builder": "opus", "builder-fix": "sonnet", "approver": "opus", "retro": "sonnet" },
+  "effort": { "builder": "high", "builder-fix": "medium" },
   "retro": { "enabled": true },
   "reviewers": {
     "security": { "model": "sonnet", "enabled": true,
@@ -275,6 +276,10 @@ folder is committed as a record of what happened.
 - `maxRounds`: review rounds before a job is handed to you.
 - `models.builder-fix`: the builder's model for fixing failed checks and review
   findings. The first build (every chunk of it) and `/factory rework` use `models.builder`.
+- `effort`: reasoning effort per stage (`low`, `medium`, `high`, `xhigh` or `max`),
+  with the same keys as `models`. Any stage you leave out runs at Claude Code's
+  default. `builder-fix` uses `builder`'s effort if it has none of its own. Reviewers
+  take `reviewers.<name>.effort`, and `escalateEffort` goes with `escalateModel`.
 - `retro.enabled`: run a [retro](#retros) after each job ships. `/factory retro <id>`
   works either way.
 - `onApprove`: `"merge"` merges into `baseBranch` locally; `"pr"` pushes the branch

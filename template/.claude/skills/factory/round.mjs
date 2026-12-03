@@ -115,15 +115,17 @@ export function selectReviewers({ names, config, prev, mergeBase, verdictOf, cha
     }
 
     let model = rc.model || 'sonnet';
+    let effort = rc.effort || null;
     if (run && Array.isArray(rc.escalatePaths) && rc.escalateModel) {
       const sensitive = matching(rc.escalatePaths, fullChange);
       if (sensitive.length) {
         model = rc.escalateModel;
+        effort = rc.escalateEffort || effort;
         reason += `; ${model} because the change touches ${listFiles(sensitive)}`;
       }
     }
 
-    out[name] = { run, model: run ? model : null, since, lastReview, reason };
+    out[name] = { run, model: run ? model : null, effort: run ? effort : null, since, lastReview, reason };
   }
   return out;
 }
@@ -486,7 +488,7 @@ function renderRound({ id, n, sha, base, mergeBase, worktree, checks, dirty, rev
 
   out.push('## Reviewers', '', '| Reviewer | Runs | Model | Why |', '|---|---|---|---|');
   for (const [name, r] of Object.entries(reviewers)) {
-    out.push(`| ${name} | ${r.run ? 'yes' : 'skipped'} | ${r.model || '—'} | ${r.reason} |`);
+    out.push(`| ${name} | ${r.run ? 'yes' : 'skipped'} | ${r.model ? `${r.model}${r.effort ? ` (${r.effort} effort)` : ''}` : '—'} | ${r.reason} |`);
   }
   out.push('', '## What to review', '');
   const script = join(HERE, 'round.mjs');
@@ -579,7 +581,7 @@ export function prepareRound(root, id, n, { probe: runProbe = probeProcess, prob
   const summary = { ok, sha, roundFile: join(roundDir, 'round.md') };
   if (!ok) summary.failed = dirty ? ['uncommitted changes'] : failed;
   else {
-    summary.run = Object.entries(reviewers).filter(([, r]) => r.run).map(([name, r]) => ({ name, model: r.model }));
+    summary.run = Object.entries(reviewers).filter(([, r]) => r.run).map(([name, r]) => ({ name, model: r.model, effort: r.effort }));
     summary.skipped = Object.entries(reviewers).filter(([, r]) => !r.run).map(([name]) => name);
   }
   return summary;

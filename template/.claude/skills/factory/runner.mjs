@@ -174,7 +174,7 @@ export function nextAction(job, f) {
       }
       const ran = Object.entries(r.reviewers || {}).filter(([, x]) => x.run);
       const missing = ran.filter(([name]) => !f.reviews[name]);
-      if (missing.length) return { type: 'review', n, reviewers: missing.map(([name, x]) => ({ name, model: x.model })) };
+      if (missing.length) return { type: 'review', n, reviewers: missing.map(([name, x]) => ({ name, model: x.model, effort: x.effort || null })) };
       const changes = ran.filter(([name]) => f.reviews[name] === 'CHANGES').map(([name]) => name);
       if (!changes.length) return { type: 'stage', stage: 'approval' };
       return n < job.roundLimit
@@ -281,7 +281,7 @@ export function agentTools(root, agent) {
  * time. done() may return a string saying what's missing instead of false; prompt may
  * be a function of the attempt number.
  */
-async function agentStep(ctx, job, { agent, model, prompt, round = null, done }) {
+async function agentStep(ctx, job, { agent, model, effort = null, prompt, round = null, done }) {
   const { root, config, signal } = ctx;
   const p = paths(root, job);
   // Paths in the worktree or repo read relative to it.
@@ -291,11 +291,11 @@ async function agentStep(ctx, job, { agent, model, prompt, round = null, done })
   };
   for (let attempt = 1; attempt <= TRIES; attempt++) {
     signal.throwIfAborted();
-    ctx.log(job.id, `${agent} started (${model})`);
+    ctx.log(job.id, `${agent} started (${withEffort(model, effort)})`);
     const step = begin(ctx, job.id, agent, model);
     let release = () => {};
     const result = await ctx.harness.runAgent({
-      root, agent, model, prompt: typeof prompt === 'function' ? prompt(attempt) : prompt,
+      root, agent, model, effort, prompt: typeof prompt === 'function' ? prompt(attempt) : prompt,
       tools: agentTools(root, agent), options: config.runner, signal,
       onSpawn: (pid) => { release = track(ctx, job.id, pid); },
       onActivity: (text) => step.note(short(text)),
@@ -329,7 +329,7 @@ async function perform(ctx, job, action, facts) {
   switch (action.type) {
     case 'spec': {
       const ok = await agentStep(ctx, job, {
-        agent: 'spec-writer', model: config.models['spec-writer'], prompt: prompts.spec(p, job), done: () => existsSync(p.spec),
+        agent: 'spec-writer', ...stageOf(config, 'spec-writer'), prompt: prompts.spec(p, job), done: () => existsSync(p.spec),
       });
       if (!ok) await needsHuman(ctx, id, 'the spec-writer wrote no spec.md');
       return;
@@ -366,12 +366,11 @@ async function perform(ctx, job, action, facts) {
     case 'build': {
       const { step } = action;
       const before = facts.head;
-      const model = step === 'first' || step === 'chunk' || step === 'rework'
-        ? config.models.builder
-        : config.models['builder-fix'] || config.models.builder;
+      const full = step === 'first' || step === 'chunk' || step === 'rework';
+      const { model, effort } = full ? stageOf(config, 'builder') : stageOf(config, 'builder-fix', 'builder');
       if (step === 'chunk') ctx.log(id, `building chunk ${action.chunk} of ${action.of}`);
       const ok = await agentStep(ctx, job, {
-        agent: 'builder', model, round: step === 'first' || step === 'chunk' ? null : n,
+        agent: 'builder', model, effort, round: step === 'first' || step === 'chunk' ? null : n,
         // Read build.md's existence per attempt: a retry after the first attempt wrote it
         // must update it, not write it afresh.
         prompt: () => prompts.builder(p, job, base, step, existsSync(p.build), action),
@@ -431,17 +430,17 @@ async function perform(ctx, job, action, facts) {
         const verdicts = (j.rounds[action.n - 1] ||= {});
         for (const name of summary.skipped) verdicts[name] = 'SKIPPED';
       });
-      ctx.log(id, `round ${action.n}: checks passed; reviewers: ${summary.run.map((r) => `${r.name} (${r.model})`).join(', ') || 'none'}`);
+      ctx.log(id, `round ${action.n}: checks passed; reviewers: ${summary.run.map((r) => `${r.name} (${withEffort(r.model, r.effort)})`).join(', ') || 'none'}`);
       return;
     }
 
     case 'review': {
       // WAIT FOR ALL: every reviewer in the round finishes before anything else happens.
-      const missed = await Promise.all(action.reviewers.map(async ({ name, model }) => {
+      const missed = await Promise.all(action.reviewers.map(async ({ name, model, effort }) => {
         const out = join(p.round(action.n), `review-${name}.md`);
         let gaps = [];
         const ok = await agentStep(ctx, job, {
-          agent: `review-${name}`, model, round: action.n,
+          agent: `review-${name}`, model, effort, round: action.n,
           // A retry after a review that left out probe items is told which ones.
           prompt: (attempt) => prompts.reviewer(p, job, base, name, action.n, attempt > 1 ? gaps : []),
           done: () => {
@@ -470,7 +469,7 @@ async function perform(ctx, job, action, facts) {
 
     case 'approver': {
       const ok = await agentStep(ctx, job, {
-        agent: 'approver', model: config.models.approver, prompt: prompts.approver(p, job, base),
+        agent: 'approver', ...stageOf(config, 'approver'), prompt: prompts.approver(p, job, base),
         done: () => readFacts(root, config, job).decision !== null,
       });
       if (!ok) await needsHuman(ctx, id, 'the approver wrote no decision.md');
@@ -610,7 +609,7 @@ async function retro(ctx, id, { force = false } = {}) {
     } else {
       rmSync(p.retro, { force: true }); // an earlier stage's retro.md no longer applies
       const ok = await agentStep(ctx, job, {
-        agent: 'retro', model: config.models.retro || 'sonnet', prompt: prompts.retro(p, job),
+        agent: 'retro', ...stageOf(config, 'retro'), prompt: prompts.retro(p, job),
         done: () => retroWritten(root, id),
       });
       if (!ok) {
@@ -787,6 +786,31 @@ async function claimNext(ctx) {
 
 // ---------- running ----------
 
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * The model and effort for a stage (a config.models key). Each falls back to
+ * `fallback`'s when the stage has none, as builder-fix does to builder. Effort is null
+ * when config.effort doesn't set it, which leaves the harness default.
+ */
+export function stageOf(config, key, fallback = null) {
+  const pick = (map) => map?.[key] || (fallback && map?.[fallback]) || null;
+  return { model: pick(config.models), effort: pick(config.effort) };
+}
+
+const withEffort = (model, effort) => (effort ? `${model}, ${effort} effort` : model);
+
+// Every effort level config sets, as [where, level].
+function effortsIn(config) {
+  const out = Object.entries(config.effort || {}).map(([k, v]) => [`effort["${k}"]`, v]);
+  for (const [name, rc] of Object.entries(config.reviewers || {})) {
+    for (const k of ['effort', 'escalateEffort']) if (rc?.[k] != null) out.push([`reviewers.${name}.${k}`, rc[k]]);
+  }
+  return out;
+}
+
+const usesEffort = (config) => effortsIn(config).length > 0;
+
 function preflight(ctx) {
   const { root, config } = ctx;
   const problems = [];
@@ -796,10 +820,13 @@ function preflight(ctx) {
   if (!gitTry(['rev-parse', '--verify', '--quiet', `refs/heads/${config.baseBranch}`], root)) {
     problems.push(`baseBranch "${config.baseBranch}" (factory/config.json) isn't a local branch.`);
   }
+  for (const [where, level] of effortsIn(config)) {
+    if (!EFFORTS.includes(level)) problems.push(`${where} (factory/config.json) is "${level}"; use one of ${EFFORTS.join(', ')}.`);
+  }
   for (const agent of ['spec-writer', 'builder', 'approver', ...enabledReviewers(config).map((n) => `review-${n}`)]) {
     if (!existsSync(join(root, '.claude/agents', `factory-${agent}.md`))) problems.push(`.claude/agents/factory-${agent}.md is missing.`);
   }
-  const harness = ctx.harness.preflight?.(config.runner);
+  const harness = ctx.harness.preflight?.(config.runner, { effort: usesEffort(config) });
   if (harness) problems.push(harness);
   if (problems.length) throw new Error(problems.join('\n'));
   if (!Object.keys(config.checks || {}).length) {
