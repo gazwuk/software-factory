@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { agentTools, buildChunks, chunksDone, nextAction, paths, prBody, prompts, readFacts, reconcile, stageOf } from '../template/.claude/skills/factory/runner.mjs';
+import { agentTools, buildChunks, chunksDone, nextAction, paths, prBody, prompts, readFacts, reconcile, specReworks, stageOf } from '../template/.claude/skills/factory/runner.mjs';
 import { checkReview } from '../template/.claude/skills/factory/probe.mjs';
 import { lockPath, tryLock, unlock } from '../template/.claude/skills/factory/board.mjs';
 import { describe, preflight } from '../template/.claude/skills/factory/harness/claude-code.mjs';
@@ -59,6 +59,41 @@ test('nextAction: a first build split into chunks runs each in order, then round
   assert.deepEqual(nextAction(build, facts({ chunks: 3, chunksDone: [1], build: true, ahead: 2, human: true, responded: true })), { type: 'round', n: 1 },
     'an answered rework ends the chunks');
   assert.deepEqual(nextAction(job({ stage: 'build', round: 1 }), facts({ chunks: 3, chunksDone: [], build: true, ahead: 2 })), { type: 'build', step: 'review' }, 'chunks are for the first build only');
+});
+
+test('nextAction: config.pauseAfter stops a job after a step until a human has checked it', () => {
+  const paused = (over, f) => nextAction(job({ pauseAfter: ['spec-writer', 'builder', 'approver'], ...over }), facts(f));
+  assert.deepEqual(paused({}, {}), { type: 'spec' }, 'nothing to check yet');
+  const spec = paused({}, { spec: true });
+  assert.deepEqual([spec.type, spec.pausedAt], ['needs-human', 'spec-writer']);
+  assert.match(spec.note, /check the spec/);
+  assert.deepEqual(paused({ humanChecked: ['spec-writer'] }, { spec: true }), { type: 'worktree' });
+
+  const build = paused({ stage: 'build' }, { build: true, ahead: 1 });
+  assert.deepEqual([build.type, build.pausedAt], ['needs-human', 'builder']);
+  assert.deepEqual(paused({ stage: 'build' }, { build: true }), { type: 'build', step: 'first' }, 'no commits yet');
+  assert.deepEqual(paused({ stage: 'build', humanChecked: ['builder'] }, { build: true, ahead: 1 }), { type: 'round', n: 1 });
+  assert.deepEqual(paused({ stage: 'build', round: 0 }, { build: true, ahead: 2, human: true, responded: true }).pausedAt, 'builder',
+    'a reworked first build is checked again');
+  assert.deepEqual(paused({ stage: 'build', round: 1 }, { build: true, responded: true }), { type: 'round', n: 2 }, 'only the first build');
+
+  const approval = paused({ stage: 'approval', round: 1 }, { decision: 'APPROVE', reason: 'ok' });
+  assert.deepEqual([approval.type, approval.pausedAt, approval.decision], ['needs-human', 'approver', 'APPROVE']);
+  assert.equal(paused({ stage: 'approval', round: 1 }, { decision: 'ESCALATE', reason: 'no' }).pausedAt, undefined);
+
+  assert.deepEqual(nextAction(job(), facts({ spec: true })), { type: 'worktree' }, 'no pauseAfter: no pause');
+});
+
+test('specReworks counts the rework sections; a revision prompt names the previous spec and the feedback', () => {
+  assert.equal(specReworks('# Human feedback on the spec\n\n## Rework 1\n\nNo.\n\n## Rework 2\n\nStill no.\n'), 2);
+  assert.equal(specReworks(null), 0);
+  const p = paths('/r', { id: '001-x' });
+  assert.doesNotMatch(prompts.spec(p, job()), /Previous spec|Human feedback/);
+  const revise = prompts.spec(p, job(), 2);
+  assert.match(revise, /^Revise the spec/);
+  assert.match(revise, /^- Previous spec: \/r\/factory\/jobs\/001-x\/spec-v2\.md$/m);
+  assert.match(revise, /^- Human feedback: \/r\/factory\/jobs\/001-x\/spec-feedback\.md \(answer `## Rework 2`\)$/m);
+  assert.match(revise, /^- Output: \/r\/factory\/jobs\/001-x\/spec\.md$/m);
 });
 
 test('buildChunks counts the numbered items under ## Build chunks; chunksDone reads build.md', () => {
@@ -426,6 +461,63 @@ test('needs-human jobs can be reworked or approved from the CLI', async () => {
   r = await runCli(dir2, ['approve', '001-add-zeta']);
   assert.equal(r.code, 1);
   assert.match(r.out, /is merged; only a needs-human job can be approved/);
+});
+
+test('a job paused after the spec-writer waits for a human, who can send the spec back, then approve it', async () => {
+  const dir = factoryRepo({ items: ['Add eta'], config: { pauseAfter: ['spec-writer'] } });
+  const jobDir = join(dir, 'factory/jobs/001-add-eta');
+  let r = await runCli(dir, ['run']);
+  assert.equal(r.code, 0, r.out);
+  let [j] = board(dir).jobs;
+  assert.deepEqual([j.stage, j.pausedAt, j.pauseAfter, j.humanChecked], ['needs-human', 'spec-writer', ['spec-writer'], []]);
+  assert.match(j.note, /check the spec/);
+  assert.deepEqual(log(dir).map((l) => l.agent), ['spec-writer'], 'nothing built before the check');
+  assert.ok(!existsSync(join(dir, '.factory-worktrees/001-add-eta')));
+
+  r = await runCli(dir, ['rework', '001-add-eta', 'Limit', 'it', 'to', 'admins']);
+  assert.equal(r.code, 0, r.out);
+  [j] = board(dir).jobs;
+  assert.deepEqual([j.stage, j.pausedAt], ['needs-human', 'spec-writer'], 'the revised spec is checked again');
+  assert.equal(readFileSync(join(jobDir, 'spec-feedback.md'), 'utf8'), '# Human feedback on the spec\n\n## Rework 1\n\nLimit it to admins\n');
+  assert.ok(existsSync(join(jobDir, 'spec-v1.md')) && existsSync(join(jobDir, 'spec.md')));
+  assert.deepEqual(log(dir).map((l) => l.agent), ['spec-writer', 'spec-writer']);
+  assert.ok(!existsSync(join(jobDir, 'round-0')), 'a spec rework is not a build rework');
+
+  r = await runCli(dir, ['approve', '001-add-eta']);
+  assert.equal(r.code, 0, r.out);
+  [j] = board(dir).jobs;
+  assert.deepEqual([j.stage, j.decision, j.pausedAt, j.humanChecked], ['merged', 'APPROVE', null, ['spec-writer']]);
+  assert.equal(log(dir).filter((l) => l.agent === 'spec-writer').length, 2, 'approving keeps the checked spec');
+  const facts = JSON.parse(readFileSync(join(jobDir, 'retro.json'), 'utf8'));
+  assert.equal(facts.specReworks, 1);
+  assert.ok(facts.why.includes('a human sent the spec back once (spec-feedback.md)'));
+});
+
+test('a job paused after the approver ships only when a human approves; after the builder, reviews wait for one', async () => {
+  const dir = factoryRepo({ items: ['Add theta'], config: { pauseAfter: ['builder', 'approver'] } });
+  let r = await runCli(dir, ['run']);
+  assert.equal(r.code, 0, r.out);
+  let [j] = board(dir).jobs;
+  assert.deepEqual([j.stage, j.pausedAt, j.round], ['needs-human', 'builder', 0]);
+  assert.deepEqual(log(dir).map((l) => l.agent), ['spec-writer', 'builder']);
+
+  r = await runCli(dir, ['approve', '001-add-theta']);
+  assert.equal(r.code, 0, r.out);
+  [j] = board(dir).jobs;
+  assert.deepEqual([j.stage, j.pausedAt, j.decision, j.round], ['needs-human', 'approver', 'APPROVE', 1]);
+  assert.match(j.note, /approver approved/);
+  assert.equal(gitOut(dir, 'rev-list', '--count', 'main..factory/001-add-theta'), '1', 'not merged yet');
+
+  r = await runCli(dir, ['approve', '001-add-theta']);
+  assert.equal(r.code, 0, r.out);
+  [j] = board(dir).jobs;
+  assert.deepEqual([j.stage, j.pausedAt], ['merged', null]);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'factory/jobs/001-add-theta/retro.json'), 'utf8')).clean, true, 'checking is not a defect');
+
+  const bad = factoryRepo({ items: ['Add iota'], config: { pauseAfter: ['spec'] } });
+  r = await runCli(bad, ['run']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /pauseAfter \(factory\/config\.json\) has "spec"; use any of spec-writer, builder, approver/);
 });
 
 test('run refuses an unconfigured repo and a second runner', async () => {

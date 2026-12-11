@@ -110,6 +110,10 @@ export function retroFacts(root, id, { stage } = {}) {
     return true;
   };
 
+  // A human who sent the spec back at a pause (config.pauseAfter) found it wrong.
+  const specReworks = new Set([...(readText(join(dir, 'spec-feedback.md')) ?? '').matchAll(/^## Rework (\d+)\b/gm)].map((m) => m[1])).size;
+  if (specReworks) why.push(`a human sent the spec back ${specReworks === 1 ? 'once' : `${specReworks} times`} (spec-feedback.md)`);
+
   let reworks = 0;
   const perRound = [];
   for (let r = 0; r <= n; r++) {
@@ -193,6 +197,7 @@ export function retroFacts(root, id, { stage } = {}) {
     round: n,
     roundLimit: job.roundLimit ?? null,
     reworks,
+    specReworks,
     assumptions: bullets(section(spec, 'Assumptions')),
     shippedBy,
     clean: why.length === 0,

@@ -2,6 +2,7 @@
   "baseBranch": "main",
   "maxRounds": 2,
   "onApprove": "merge",
+  "pauseAfter": [],
   "tasks": {
     "source": "backlog",
     "githubLabel": "factory"

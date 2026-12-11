@@ -12,7 +12,7 @@ Usage:
   ${INSTALL_CMD} update [--force]     Refresh the factory's files, keeping your settings and jobs
   ${INSTALL_CMD} dashboard [options]  Serve the live board in your browser
   ${INSTALL_CMD} run [options]        Run jobs headlessly, from the backlog or GitHub, until none are left
-  ${INSTALL_CMD} approve <id>         Ship a job that needs a human
+  ${INSTALL_CMD} approve <id>         Ship a job that needs a human, or carry on a paused one
   ${INSTALL_CMD} rework <id> <note>   Send a job that needs a human back to the builder
   ${INSTALL_CMD} retro <id>           Run (or re-run) the retro for a finished job
 
