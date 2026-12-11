@@ -67,8 +67,8 @@ To pin a release, add the tag: `npx github:gazwuk/software-factory#v0.1.0 init`.
 | `/factory issue <number>` | Run a specific GitHub issue now |
 | `/factory status` | Show the board in the terminal |
 | `/factory resume` | Continue the active job (for example, after restarting Claude Code) |
-| `/factory approve <job-id>` | Ship a job that's waiting for you |
-| `/factory rework <job-id> <note>` | Send a job back to the builder with your feedback |
+| `/factory approve <job-id>` | Ship a job that's waiting for you, or let a [paused](#checking-its-work-as-it-goes) one carry on |
+| `/factory rework <job-id> <note>` | Send a job back to the builder (or a paused spec back to the spec-writer) with your feedback |
 | `/factory add-reviewer <name> <focus>` | Add your own reviewer |
 | `/factory retro` | Find causes that recur across recent jobs, and propose fixes for you to accept |
 | `/factory retro <job-id>` | Run (or re-run) one finished job's retro |
@@ -129,7 +129,7 @@ at a time.
 |---|---|
 | `run [--parallel N]` | Run active and queued jobs until none are left |
 | `run --job <id>` | Run only this job |
-| `approve <id>` | Ship a job that needs a human |
+| `approve <id>` | Ship a job that needs a human, or carry on a paused one |
 | `rework <id> <note>` | Send a job that needs a human back to the builder |
 | `retro <id>` | Run (or re-run) a finished job's retro |
 
@@ -169,6 +169,34 @@ in its head. When it is, the spec-writer adds a **Build chunks** list to the spe
 two to five steps in build order. A fresh builder then does each chunk, commits, and
 notes what it did in build.md for the next one, so no builder carries the context of
 the whole build. It's still one job, one branch and one review.
+
+### Checking its work as it goes
+
+To look at a job's work before it goes further, list the steps to pause after in
+`factory/config.json`:
+
+```json
+"pauseAfter": ["spec-writer"]
+```
+
+The job then stops at **Needs you** once the spec is written, before anything is
+built. Read `factory/jobs/<id>/spec.md`, its Assumptions above all, then:
+
+- `/factory approve <id>` to build it. You can edit spec.md yourself first.
+- `/factory rework <id> <what to change>` to have the spec-writer revise it. Your
+  note goes in `spec-feedback.md`, the old spec is kept as `spec-v1.md`, and the job
+  pauses again with the new spec for you to check.
+
+| Step | Pauses | `approve` |
+|---|---|---|
+| `spec-writer` | when the spec is written | builds it |
+| `builder` | after the first build, before any reviewer | starts the reviews |
+| `approver` | after the approver approves, before the merge or PR | ships it |
+
+At `builder` and `approver`, `rework` sends the job back to the builder as usual. A
+paused job doesn't hold up other jobs, and each job keeps the `pauseAfter` it started
+with. With the headless runner, `approve` on a paused spec or build runs the rest of
+the job, as `rework` does.
 
 ### The backlog
 
@@ -253,6 +281,7 @@ folder is committed as a record of what happened.
   "baseBranch": "main",
   "maxRounds": 2,
   "onApprove": "merge",
+  "pauseAfter": [],
   "tasks": { "source": "backlog", "githubLabel": "factory" },
   "checks": { "test": "npm test", "lint": "npm run lint" },
   "worktree": { "link": [".env.local"], "setup": "npm ci --prefer-offline" },
@@ -274,6 +303,9 @@ folder is committed as a record of what happened.
 ```
 
 - `maxRounds`: review rounds before a job is handed to you.
+- `pauseAfter`: steps after which a job waits for you to check its work:
+  `"spec-writer"`, `"builder"`, `"approver"`. See
+  [Checking its work as it goes](#checking-its-work-as-it-goes).
 - `models.builder-fix`: the builder's model for fixing failed checks and review
   findings. The first build (every chunk of it) and `/factory rework` use `models.builder`.
 - `effort`: reasoning effort per stage (`low`, `medium`, `high`, `xhigh` or `max`),

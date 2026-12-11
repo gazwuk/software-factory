@@ -102,6 +102,8 @@ factory/
   jobs/<job-id>/                     # one folder per job                [user]
     request.md                       # the task as given (typed, backlog item or issue)
     spec.md
+    spec-feedback.md                 # a human's notes on the spec, one ## Rework K each (pauses only)
+    spec-vK.md                       # the spec each of those notes was about
     build.md
     round-1/round.md                 # checks, selected reviewers and why, diff commands
     round-1/round.json               # state for the next round's selection
@@ -124,6 +126,7 @@ Agent files are prefixed `factory-` so they don't collide with a repo's own agen
 {
   "baseBranch": "main",
   "maxRounds": 2,
+  "pauseAfter": [],
   "onApprove": "merge",
   "tasks": {
     "source": "backlog",
@@ -169,6 +172,9 @@ Agent files are prefixed `factory-` so they don't collide with a repo's own agen
 
 - `onApprove`: `"merge"` (local merge into baseBranch) or `"pr"` (push branch,
   `gh pr create`, job ends at `pr-open`).
+- `pauseAfter`: steps after which a job stops at needs-human for a human to check its
+  work — `"spec-writer"`, `"builder"`, `"approver"`. Empty by default. See
+  **Pauses**. The runner refuses to start on an unknown step.
 - Models live here, not in agent frontmatter, so tuning survives `update`. The
   orchestrator passes the model when spawning each agent.
 - `effort` (optional): reasoning effort per stage, keyed like `models`: `low`,
@@ -200,8 +206,10 @@ Agent files are prefixed `factory-` so they don't collide with a repo's own agen
 ```
 feature
   → spec-writer                     writes jobs/<id>/spec.md (with build chunks if it's big)
+      ‖ pauseAfter "spec-writer" → needs-human until /factory approve (or rework: revise the spec)
   → builder (worktree, branch)      writes code + jobs/<id>/build.md, commits
                                     (big build: a fresh builder per chunk, in order)
+      ‖ pauseAfter "builder" → needs-human until /factory approve (or rework)
   → round.mjs                       runs checks once; fail → builder fixes (≤2 tries) → needs-human
                                     picks reviewers + models → round-N/round.md, round.json
   → selected reviewers in parallel, each writes round-N/review-<name>.md
@@ -211,10 +219,40 @@ feature
       all PASS → approver
   → approver                        writes decision.md
       APPROVE  → merge to baseBranch (or open PR); conflict → needs-human
+                 ‖ pauseAfter "approver" → needs-human first; /factory approve ships
       ESCALATE → needs-human  ◄── /factory approve | /factory rework
   → retro (merged or pr-open)       retro.mjs writes retro.json; unless the job was clean,
                                     the retro agent writes retro.md. Never changes the stage.
 ```
+
+## Pauses
+
+Some teams want a person to look at a job's work before it goes further: to check the
+spec-writer's Assumptions before anything is built, or to have the final say on every
+merge. `pauseAfter` lists the steps a job stops after:
+
+| Step | Pauses | `approve` | `rework <note>` |
+|---|---|---|---|
+| `spec-writer` | once spec.md is written, before the worktree | builds it (edit spec.md first if you like) | the spec-writer revises the spec, then it pauses again |
+| `builder` | after the first build (all chunks), before round 1 | starts round 1 | the usual round-0 rework; pauses again |
+| `approver` | after an APPROVE, before shipping | ships | the usual rework, rounds and all |
+
+A pause is a `needs-human` job with `pausedAt` set to the step and a note saying what
+to read, so the dashboard, the Factory pane, the status line, toasts and GitHub
+comments treat it like any other job that needs you, and it doesn't block other jobs.
+Approving a pause adds the step to the job's `humanChecked`, so it doesn't pause
+there again. A rework doesn't, so the work done for it is checked again.
+
+A spec rework moves spec.md to `spec-vK.md`, appends the note to `spec-feedback.md`
+as `## Rework K`, and sets the stage back to `spec`. The spec-writer gets both and
+writes the whole revised spec; what the human settled leaves Assumptions for the
+spec proper. Resume works from the files: no spec.md and a rework section means a
+revision is due.
+
+The steps are snapshotted on the job (`pauseAfter`) at creation, like `reviewers`.
+Retro counts spec reworks (`specReworks`) and lists them in `why`, since a spec a
+human sent back is something a clearer request or project.md could have prevented.
+Approving a pause is not: a job that only paused is still clean.
 
 ## Commands
 
@@ -227,8 +265,8 @@ feature
 | `/factory next` | Start the next task from `tasks.source`. |
 | `/factory issue <number>` | Start a specific GitHub issue now, labelled or not. |
 | `/factory resume` | Continue the active job from its board stage (after a session ends mid-job). |
-| `/factory approve <job-id>` | Merge a needs-human job into baseBranch. |
-| `/factory rework <job-id> <note>` | Send a needs-human job back to the builder. The note is saved as `round-N/human.md` beside that round's reviews (any `decision.md` moves there too, to keep history), and the job gets `maxRounds` more rounds. |
+| `/factory approve <job-id>` | Merge a needs-human job into baseBranch. A job paused after `spec-writer` or `builder` carries on instead (see **Pauses**). |
+| `/factory rework <job-id> <note>` | Send a needs-human job back to the builder (a job paused after `spec-writer`: back to the spec-writer, see **Pauses**). The note is saved as `round-N/human.md` beside that round's reviews (any `decision.md` moves there too, to keep history), and the job gets `maxRounds` more rounds. |
 | `/factory add-reviewer <name> <focus>` | Scaffold `factory-review-<name>.md` from the template and add it to config. |
 | `/factory status` | Print the board in the terminal. |
 | `/factory retro <job-id>` | Run (or re-run) the retro for a job that isn't active, clean or not. |
@@ -554,6 +592,9 @@ time, under a lock. Shape:
       { "security": "CHANGES", "ux": "SKIPPED", "ui": "PASS", "code": "PASS" },
       { "security": "pending", "ux": "SKIPPED", "ui": "SKIPPED", "code": "pending" }
     ],
+    "pauseAfter": ["spec-writer"],
+    "humanChecked": [],
+    "pausedAt": null,
     "decision": null,
     "issue": 42,
     "issueUrl": "https://github.com/owner/repo/issues/42",
@@ -571,6 +612,7 @@ time, under a lock. Shape:
 - `reviewers` is snapshotted at job start, so config changes don't affect running jobs.
 - `roundLimit` starts at `maxRounds`; a rework raises it to `round + maxRounds`.
 - `note` is a one-line reason shown on needs-human and failed cards.
+- `pauseAfter` (snapshotted from config), `humanChecked` and `pausedAt`: see **Pauses**.
 - Job IDs: zero-padded sequence + slug of the feature title.
 - Kept as a `jobs` array (not a single job) so parallel jobs need no schema change.
 
@@ -636,7 +678,8 @@ doesn't resume it; `/factory retro <id>` does.
 **Facts (`retro.mjs prepare <id>`):** deterministic, no model. Reads the board entry and
 the job folder and writes `retro.json`:
 
-- `rounds`, `roundLimit`, `reworks` (`human.md` files), `assumptions` (bullets in
+- `rounds`, `roundLimit`, `reworks` (`human.md` files), `specReworks` (`## Rework`
+  sections in spec-feedback.md), `assumptions` (bullets in
   spec.md's `## Assumptions`), `shippedBy` (`approver` when the board's decision is
   APPROVE, else `human`).
 - `perRound`: for each round, its check fixes (`job.runner.checkFixes`, else builder
@@ -650,7 +693,7 @@ the job folder and writes `retro.json`:
 - `reviewers`: the same totals per reviewer across the job. `escalations`: every
   ESCALATE decision with its reason. `cost`: total, by role, active seconds.
 - `why`: one line per thing that made the job less than clean: each extra round,
-  check fix, CHANGES verdict, human rework, escalation and human ship. `clean` is true
+  check fix, CHANGES verdict, human rework, spec rework, escalation and human ship. `clean` is true
   when `why` is empty. A clean job gets no agent. It prints one line of JSON.
 
 **Agent (`factory-retro`, `models.retro`, Sonnet by default):** read-only, writes

@@ -16,7 +16,8 @@ The orchestrator gives you absolute paths for:
 - `retro.json`: facts counted by `retro.mjs` from the job's files. Trust its numbers;
   don't recount. `why` lists everything that made the job less than clean, and every
   line of it needs a cause from you.
-- The job folder: `request.md`, `spec.md`, `build.md` (its `## Round N response`
+- The job folder: `request.md`, `spec.md` (and, when a human sent the spec back,
+  `spec-feedback.md` with each earlier version as `spec-vK.md`), `build.md` (its `## Round N response`
   sections are the builder's answer to each finding), `round-N/` (`round.md` with the
   check output, `review-*.md`, `probe.md`, and `human.md` or an earlier `decision.md`
   after a rework), `decision.md`.

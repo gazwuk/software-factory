@@ -19,6 +19,13 @@ The orchestrator gives you absolute paths for:
 - `factory/project.md` (stack, commands, conventions),
 - the job folder.
 
+When a human has checked an earlier spec and sent it back, you also get that
+**previous spec** and `spec-feedback.md`. Answer the `## Rework <k>` section named in
+your prompt (earlier sections still hold). Write the whole revised spec: change what
+the feedback asks, and keep the rest as it was unless the change means it must move
+too. What the human settled is no longer an assumption, so put it in Scope, Out of
+scope or the criteria rather than under Assumptions.
+
 Read the code the feature will touch so the spec fits how the repo already works.
 Use Bash only for read-only commands.
 

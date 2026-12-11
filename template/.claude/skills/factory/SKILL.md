@@ -26,7 +26,7 @@ agents **absolute** paths.
 | `factory/board.json` | Durable state; drives the dashboard. Change it only with board.mjs. |
 | `factory/backlog.md` | Task queue when `config.tasks.source` is `"backlog"`. |
 | `factory/lint/` | Config for the static UI gates (see **Setup**), when the repo has them. |
-| `factory/jobs/<id>/` | Job folder: `request.md`, `spec.md`, `build.md`, `round-N/`, `decision.md`, and after it ships `retro.json` and `retro.md`. Always in the main checkout, never in a worktree. |
+| `factory/jobs/<id>/` | Job folder: `request.md`, `spec.md`, `build.md`, `round-N/`, `decision.md`, and after it ships `retro.json` and `retro.md`. A spec a human sent back adds `spec-feedback.md` and `spec-vK.md` (see **Pauses**). Always in the main checkout, never in a worktree. |
 | `factory/retros/` | Cross-job retro reports from `/factory retro`. |
 | `.factory-worktrees/<id>/` | The builder's git worktree, on branch `factory/<id>`. |
 | `.claude/skills/factory/reviewer-contract.md` | Rules every reviewer follows. |
@@ -78,7 +78,7 @@ tell the user it's running, that the dashboard shows progress, and how to stop i
 |---|---|
 | `next`, `resume` | A `runner <pid>` line → say the scheduler picks up queued and active jobs as slots free. Otherwise start `node <abs>/runner.mjs run` (it leaves listed jobs to the process running them). |
 | `<feature>`, `issue <number>` | Do **New job** steps 1–2 yourself (and, for an issue, steps 1–3 of **Issue** and the claim), then start `node <abs>/runner.mjs run --job <id>`. |
-| `approve <job-id>` | Run `node <abs>/runner.mjs approve <job-id>` and report its last line. |
+| `approve <job-id>` | Job paused after `spec-writer` or `builder` → start `node <abs>/runner.mjs approve <job-id>` (it carries on through the loop). Otherwise run it and report its last line. |
 | `rework <job-id> <note>` | Start `node <abs>/runner.mjs rework <job-id> '<note>'` (the note as one quoted argument). |
 | `retro <job-id>` | Run `node <abs>/runner.mjs retro <job-id>` and report its last line. |
 
@@ -89,7 +89,9 @@ Everything else (`status`, `backlog`, `retro`, `setup`, `add-reviewer`) runs her
 ```
 request
   → spec-writer                    jobs/<id>/spec.md
+      ‖ pause if pauseAfter has "spec-writer"  ◄── /factory approve | /factory rework (revises the spec)
   → builder (worktree + branch)    code, commits, jobs/<id>/build.md
+      ‖ pause if pauseAfter has "builder"
   → round.mjs                      runs checks once, picks reviewers → round-N/round.md
       checks fail → builder fixes (up to 2 tries) → round.mjs again; still failing → needs-human
   → selected reviewers, in parallel → jobs/<id>/round-N/review-<name>.md
@@ -99,6 +101,7 @@ request
       all PASS                         → approver
   → approver                       jobs/<id>/decision.md
       APPROVE  → ship (merge or PR); conflict → needs-human
+                 ‖ pause first if pauseAfter has "approver"
       ESCALATE → needs-human   ◄── /factory approve | /factory rework
   → retro (merged or pr-open)      jobs/<id>/retro.json, and retro.md unless the job was clean
 ```
@@ -181,6 +184,9 @@ lines below.
       { "security": "CHANGES", "ux": "SKIPPED", "ui": "PASS", "code": "PASS" },
       { "security": "pending", "ux": "SKIPPED", "ui": "SKIPPED", "code": "pending" }
     ],
+    "pauseAfter": ["spec-writer"],
+    "humanChecked": ["spec-writer"],
+    "pausedAt": null,
     "decision": null,
     "issue": 42,
     "issueUrl": "https://github.com/owner/repo/issues/42",
@@ -197,6 +203,10 @@ lines below.
 - `rounds[N-1]` holds round N's verdicts: `pending`, `PASS`, `CHANGES` or `SKIPPED`
   (round.mjs didn't select it: nothing it covers changed, or changed since it passed).
 - `decision`: `null`, `APPROVE` or `ESCALATE`.
+- `pauseAfter`: the steps this job stops after for a human to check (see **Pauses**),
+  copied from config when the job is created. `humanChecked`: the steps a human has
+  approved at a pause. `pausedAt`: the step a `needs-human` job paused after, else
+  `null`.
 - `issue` / `issueUrl`: the GitHub issue the job came from, else `null`.
 - `note`: one line saying why a job needs a human (or failed). Clear it when the job
   moves on.
@@ -225,9 +235,11 @@ Takes a request (text) and optionally an issue (number + URL).
    (for an issue: `# <issue title>`, a line `Source: <issue url>`, then the body and
    the included comments). Add the job to the board: stage `spec`, round 0,
    `roundLimit` = `config.maxRounds`, `reviewers` = the enabled reviewer names (this
-   snapshot is fixed for the life of the job), `rounds` = `[]`, `issue`/`issueUrl`.
+   snapshot is fixed for the life of the job), `rounds` = `[]`, `pauseAfter` =
+   `config.pauseAfter` (also fixed), `humanChecked` = `[]`, `issue`/`issueUrl`.
 3. **Spec.** Spawn `factory-spec-writer` with `request.md`, `project.md` and the job
-   folder. It writes `spec.md`.
+   folder. It writes `spec.md`. Then, if the job pauses after `spec-writer`, pause
+   (see **Pauses**) and stop.
 4. **Worktree.** `git worktree add .factory-worktrees/<id> -b factory/<id> <baseBranch>`,
    then prepare it (see **Preparing a worktree**). Stage `build`.
 5. **Build.** Spawn a builder (see Spawning agents) for the first build. It commits
@@ -245,7 +257,8 @@ Takes a request (text) and optionally an issue (number + URL).
    last chunk: run the full checks before your last commit." After each, check the branch head moved and build.md
    has a `## Chunk K` heading; if not, treat it as a missing file. Never give one
    builder two chunks, and never resume a chunk's builder for the next one.
-6. **Review round** (see below), starting at round 1.
+6. If the job pauses after `builder`, pause and stop. Otherwise **Review round**
+   (see below), starting at round 1.
 
 Whenever a job with an `issue` changes to `needs-human`, comment on the issue (see
 **GitHub issues**).
@@ -313,7 +326,30 @@ round if it asked for changes, or if files it covers changed since it passed.
    baseBranch, the final round's `round.md` and `project.md`. It writes `decision.md`.
 2. Record `decision` on the board.
    - `ESCALATE` → stage `needs-human`, note = the `Reason:` line from decision.md.
-   - `APPROVE` → **Ship**.
+   - `APPROVE` → if the job pauses after `approver`, pause and stop. Otherwise
+     **Ship**.
+
+## Pauses
+
+`config.pauseAfter` lists steps after which a job stops for a human to check its work
+before it goes on: `"spec-writer"` (the spec, before anything is built), `"builder"`
+(the first build, before the reviewers) and `"approver"` (an APPROVE, before it
+ships). The job's own `pauseAfter` is what counts. A job **pauses after** a step
+when its `pauseAfter` has the step and its `humanChecked` doesn't.
+
+To pause: stage `needs-human`, `pausedAt` = the step, and the note for it
+(`approver` also sets `decision` = `APPROVE`):
+
+| Step | Note |
+|---|---|
+| `spec-writer` | `paused to check the spec: read spec.md (its Assumptions above all), then approve to build it, or rework to have it revised` |
+| `builder` | `paused to check the first build: read build.md and the branch, then approve to start the reviews, or rework` |
+| `approver` | `paused to check before shipping: the approver approved (decision.md); approve to ship, or rework` |
+
+Run the usage refresh (see Rules) and comment on the issue as for any needs-human
+job. Tell the user what to check (the file paths), that they can edit `spec.md`
+themselves before approving, and the two commands. Any other `needs-human` sets
+`pausedAt` to `null`.
 
 ## Ship
 
@@ -337,7 +373,7 @@ when the job has an issue, otherwise empty.
    retro's facts go in the record too (see **Retro**).
 5. Commit the job record, and nothing else the user has staged:
    `git add factory/jobs/<id> && git commit -m "factory: record job <id>" -- factory/jobs/<id>`
-6. Stage `merged`. If the job has an issue, comment and unlabel (see **GitHub issues**).
+6. Stage `merged`, `note` and `pausedAt` `null`. If the job has an issue, comment and unlabel (see **GitHub issues**).
 7. Run **Retro**.
 
 **If `config.onApprove` is `"pr"`:**
@@ -348,7 +384,7 @@ when the job has an issue, otherwise empty.
    issue. Then
    `gh pr create --base <base> --head factory/<id> --title "<title>" --body-file <tmp>`.
 3. `git worktree remove .factory-worktrees/<id>` (keep the branch). Store `prUrl`,
-   stage `pr-open`. The job record stays uncommitted; tell the user. If the job has an
+   stage `pr-open`, `note` and `pausedAt` `null`. The job record stays uncommitted; tell the user. If the job has an
    issue, comment and unlabel.
 4. Run **Retro**.
 
@@ -724,7 +760,9 @@ Find the active job (stage `spec`, `build`, `review` or `approval`). Leave out a
 `board.mjs runner` lists: a runner process is on it. None → say so and run
 **Status**. Otherwise pick up from where the files say it got to:
 
-- `spec`: `spec.md` exists → step 4 of New job. Otherwise step 3.
+- `spec`: `spec.md` exists → pause if the job pauses after `spec-writer`, otherwise
+  step 4 of New job. No `spec.md` and `spec-feedback.md` has a `## Rework K` → spawn
+  the spec-writer to revise (see **Rework**). Otherwise step 3.
 - `build`: worktree missing → recreate it from the existing branch
   (`git worktree add .factory-worktrees/<id> factory/<id>`) and prepare it. If round
   is 0, spec.md has build chunks and there's no `round-0/human.md`, spawn a builder
@@ -733,37 +771,73 @@ Find the active job (stage `spec`, `build`, `review` or `approval`). Leave out a
   ahead of baseBranch, a builder stopped before committing: spawn one for the
   latest recorded chunk again, telling it its section is there but its commit isn't. (Human feedback during the chunks goes to a rework builder, which
   finishes the build; after it answers, go to review round 1.) If round is 0 and
-  `build.md` exists with commits ahead → review round 1. If round ≥ 1 and build.md has
+  `build.md` exists with commits ahead → step 6 of New job (pause, or review
+  round 1). If round ≥ 1 and build.md has
   a `## Round <round> response` section → review round `round + 1`. Otherwise spawn
   a fresh builder for the current step.
 - `review`: if `round-N/round.json` is missing or its checks didn't pass, start from
   step 2 of Review round. Otherwise spawn only the reviewers it selected whose round-N
   file is missing or invalid, then continue from step 4.
-- `approval`: `decision.md` exists → act on it. Otherwise spawn the approver.
+- `approval`: `decision.md` exists → act on it (step 2 of **Approval**). Otherwise
+  spawn the approver.
 
 ## Approve
 
 `/factory approve <job-id>`. The job must be in `needs-human`; otherwise say what
-stage it's in and stop. The user is the approver here, so don't spawn the approver
-agent. Run **Ship**.
+stage it's in and stop.
+
+- **Paused after `spec-writer` or `builder`:** the user has checked that step's work,
+  so the job carries on. No other job may be active. Add the step to `humanChecked`,
+  set `pausedAt` and `note` to `null`, and stage `spec` (after `spec-writer`) or
+  `build` (after `builder`). Then carry on as **Resume** does for that stage.
+- **Otherwise** (paused after `approver`, or any other reason): the user is the
+  approver here, so don't spawn the approver agent. Run **Ship**.
 
 ## Rework
 
 `/factory rework <job-id> <note>`. The job must be in `needs-human` and no other job
 active.
 
+**Paused after `spec-writer`:** the note is for the spec-writer, not the builder.
+
+1. Let K = the number of `## Rework` sections in `factory/jobs/<id>/spec-feedback.md`
+   (0 if it doesn't exist) + 1. Move `spec.md` to `spec-vK.md`.
+2. Append `## Rework K` and the note to `spec-feedback.md`, creating it with the
+   heading `# Human feedback on the spec` first.
+3. Set `pausedAt` and `note` to `null`, stage `spec`.
+4. Spawn `factory-spec-writer` with its usual inputs plus the previous spec and the
+   feedback:
+
+   ```
+   Revise the spec for factory job <id>: <title>.
+   - Request: <abs>/factory/jobs/<id>/request.md
+   - Project profile: <abs>/factory/project.md
+   - Job folder: <abs>/factory/jobs/<id>/
+   - Previous spec: <abs>/factory/jobs/<id>/spec-vK.md
+   - Human feedback: <abs>/factory/jobs/<id>/spec-feedback.md (answer `## Rework K`)
+   - Output: <abs>/factory/jobs/<id>/spec.md
+
+   A human read the previous spec and asked for changes. Write the whole revised spec to the output, changed as the feedback says and otherwise kept as it was.
+   Reply with one line.
+   ```
+5. The spec step's check still applies, so the job pauses again for the user to check
+   the revision.
+
+**Otherwise:**
+
 1. Let N = the job's current round. Write the note to
    `factory/jobs/<id>/round-N/human.md` (create the folder if N is 0), starting with
    `# Human feedback`.
 2. If `decision.md` exists, move it to `round-N/decision.md` so history is kept.
-3. Set `roundLimit` = N + `config.maxRounds`, `decision` = null, clear `note`, stage
-   `build`.
+3. Set `roundLimit` = N + `config.maxRounds`, `decision` = null, clear `note` and
+   `pausedAt`, stage `build`.
 4. Recreate the worktree if it's gone, and prepare it. Spawn a fresh builder on `config.models.builder` (and `config.effort.builder`)
    (human feedback is often a real bug to track down, so not the fix model): "Rework:
    human feedback is in `<abs round-N>/human.md`; read `decision.md` and any
    `review-*.md` there too. Address it, commit, append a `## Round N response`
-   section to build.md, and reply with one line." Check new commits exist, then run
-   review round N+1.
+   section to build.md, and reply with one line." Check new commits exist. Then, if N
+   is 0, go to step 6 of **New job** (a job that pauses after `builder` pauses again);
+   otherwise run review round N+1.
 
 ## Add reviewer
 

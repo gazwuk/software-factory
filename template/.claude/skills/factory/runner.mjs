@@ -5,7 +5,7 @@
 // run the agents. The rules are SKILL.md's; this is the same loop in code.
 //
 //   node runner.mjs run [--parallel N] [--job <id>]   run jobs until nothing is left
-//   node runner.mjs approve <job-id>                  ship a needs-human job
+//   node runner.mjs approve <job-id>                  ship a needs-human job, or carry on a paused one
 //   node runner.mjs rework <job-id> <note>            send a needs-human job back to the builder
 //   node runner.mjs retro <job-id>                    run (or re-run) a finished job's retro
 //
@@ -33,10 +33,12 @@ const TRIES = 2; // an agent that doesn't write its file runs once more
 const UNCONFIGURED = '<!-- factory:unconfigured -->';
 const HEARTBEAT_MS = 15_000; // how often factory/activity/<id>.json is rewritten while a step runs
 const QUIET_MS = 60_000; // a step this long with no tool calls gets a "still working" line
+// The steps config.pauseAfter can stop a job after, for a human to check its work.
+export const PAUSE_STEPS = ['spec-writer', 'builder', 'approver'];
 
 const USAGE = `Usage:
   node runner.mjs run [--parallel N] [--job <id>]   run jobs until nothing is left
-  node runner.mjs approve <job-id>                  ship a needs-human job
+  node runner.mjs approve <job-id>                  ship a needs-human job, or carry on a paused one
   node runner.mjs rework <job-id> <note>            send a needs-human job back to the builder
   node runner.mjs retro <job-id>                    run (or re-run) a finished job's retro`;
 
@@ -69,6 +71,8 @@ export function paths(root, job) {
     jobDir,
     request: join(jobDir, 'request.md'),
     spec: join(jobDir, 'spec.md'),
+    specFeedback: join(jobDir, 'spec-feedback.md'),
+    specVersion: (k) => join(jobDir, `spec-v${k}.md`),
     build: join(jobDir, 'build.md'),
     decision: join(jobDir, 'decision.md'),
     retroFacts: join(jobDir, 'retro.json'),
@@ -94,6 +98,11 @@ export function chunksDone(build) {
   return [...new Set([...(build ?? '').matchAll(/^## Chunk (\d+)\b/gm)].map((m) => Number(m[1])))];
 }
 
+/** How many times a human sent the spec back: the `## Rework <k>` headings in spec-feedback.md. */
+export function specReworks(feedback) {
+  return new Set([...(feedback ?? '').matchAll(/^## Rework (\d+)\b/gm)].map((m) => m[1])).size;
+}
+
 /** What the job's files say about how far it got. */
 export function readFacts(root, config, job) {
   const p = paths(root, job);
@@ -112,6 +121,7 @@ export function readFacts(root, config, job) {
   const firstBuild = job.stage === 'build' && !n;
   return {
     spec: existsSync(p.spec),
+    specReworks: specReworks(readText(p.specFeedback)),
     chunks: firstBuild ? buildChunks(readText(p.spec)) : 0,
     chunksDone: firstBuild ? chunksDone(build) : [],
     // Prepared too (worktree.mjs): links made and setup run.
@@ -138,7 +148,8 @@ export function nextAction(job, f) {
   const n = job.round || 0;
   switch (job.stage) {
     case 'spec':
-      return f.spec ? { type: 'worktree' } : { type: 'spec' };
+      if (!f.spec) return { type: 'spec' };
+      return pauses(job, 'spec-writer') ? pause(job, 'spec-writer') : { type: 'worktree' };
 
     case 'build':
       if (!f.worktree) return { type: 'worktree' };
@@ -157,7 +168,8 @@ export function nextAction(job, f) {
           // The builder that finishes the build runs the full checks, whatever its number.
           if (missing.length) return { type: 'build', step: 'chunk', chunk: missing[0], of: f.chunks, last: missing.length === 1 };
         }
-        return f.build && f.ahead > 0 ? { type: 'round', n: 1 } : { type: 'build', step: 'first' };
+        if (!f.build || !f.ahead) return { type: 'build', step: 'first' };
+        return pauses(job, 'builder') ? pause(job, 'builder') : { type: 'round', n: 1 };
       }
       return f.responded ? { type: 'round', n: n + 1 } : { type: 'build', step: 'review' };
 
@@ -183,7 +195,7 @@ export function nextAction(job, f) {
     }
 
     case 'approval':
-      if (f.decision === 'APPROVE') return { type: 'ship' };
+      if (f.decision === 'APPROVE') return pauses(job, 'approver') ? pause(job, 'approver') : { type: 'ship' };
       if (f.decision === 'ESCALATE') return { type: 'needs-human', note: f.reason || 'the approver escalated', decision: 'ESCALATE' };
       return { type: 'approver' };
 
@@ -192,16 +204,35 @@ export function nextAction(job, f) {
   }
 }
 
+/** Whether the job stops after this step for a human to check it, and hasn't been checked yet. */
+const pauses = (job, step) => (job.pauseAfter || []).includes(step) && !(job.humanChecked || []).includes(step);
+
+// What a paused job asks of the human, as its board note.
+const PAUSE_NOTES = {
+  'spec-writer': 'paused to check the spec: read spec.md (its Assumptions above all), then approve to build it, or rework to have it revised',
+  builder: 'paused to check the first build: read build.md and the branch, then approve to start the reviews, or rework',
+  approver: 'paused to check before shipping: the approver approved (decision.md); approve to ship, or rework',
+};
+
+const pause = (job, step) => ({
+  type: 'needs-human', note: PAUSE_NOTES[step], pausedAt: step, ...(step === 'approver' ? { decision: 'APPROVE' } : {}),
+});
+
 // ---------- prompts ----------
 
 // The same prompts SKILL.md gives. Every path is absolute; agents reply with one line.
 export const prompts = {
-  spec: (p, job) => [
-    `Write the spec for factory job ${job.id}: ${job.title}.`,
+  spec: (p, job, reworks = 0) => [
+    `${reworks ? 'Revise' : 'Write'} the spec for factory job ${job.id}: ${job.title}.`,
     `- Request: ${p.request}`,
     `- Project profile: ${p.project}`,
     `- Job folder: ${p.jobDir}/`,
+    ...(reworks ? [
+      `- Previous spec: ${p.specVersion(reworks)}`,
+      `- Human feedback: ${p.specFeedback} (answer \`## Rework ${reworks}\`)`,
+    ] : []),
     `- Output: ${p.spec}`,
+    ...(reworks ? ['', 'A human read the previous spec and asked for changes. Write the whole revised spec to the output, changed as the feedback says and otherwise kept as it was.'] : []),
     'Reply with one line.',
   ].join('\n'),
 
@@ -329,9 +360,9 @@ async function perform(ctx, job, action, facts) {
   switch (action.type) {
     case 'spec': {
       const ok = await agentStep(ctx, job, {
-        agent: 'spec-writer', ...stageOf(config, 'spec-writer'), prompt: prompts.spec(p, job), done: () => existsSync(p.spec),
+        agent: 'spec-writer', ...stageOf(config, 'spec-writer'), prompt: prompts.spec(p, job, facts.specReworks), done: () => existsSync(p.spec),
       });
-      if (!ok) await needsHuman(ctx, id, 'the spec-writer wrote no spec.md');
+      if (!ok) await needsHuman(ctx, id, `the spec-writer wrote no spec.md${facts.specReworks ? ' for the rework' : ''}`);
       return;
     }
 
@@ -480,16 +511,19 @@ async function perform(ctx, job, action, facts) {
       updateJob(root, id, { decision: 'APPROVE' });
       return ship(ctx, id, `APPROVE: ${facts.reason || 'approved'}`);
 
-    case 'needs-human':
-      return needsHuman(ctx, id, action.note, action.decision ? { decision: action.decision } : {});
+    case 'needs-human': {
+      const extra = Object.fromEntries(['decision', 'pausedAt'].filter((k) => action[k]).map((k) => [k, action[k]]));
+      return needsHuman(ctx, id, action.note, extra);
+    }
 
     default:
       throw new Error(`unknown action ${action.type}`);
   }
 }
 
+// `pausedAt` names the step a job paused after (config.pauseAfter); null for any other reason.
 async function needsHuman(ctx, id, note, extra = {}) {
-  const job = updateJob(ctx.root, id, { stage: 'needs-human', note, ...extra });
+  const job = updateJob(ctx.root, id, { stage: 'needs-human', note, pausedAt: null, ...extra });
   ctx.log(id, `needs a human: ${note}`);
   finishUsage(ctx, id);
   await ctx.gh.comment(job, `Factory job ${id} needs a human: ${note}. Details in factory/jobs/${id}/.`);
@@ -552,7 +586,7 @@ async function ship(ctx, id, approval) {
     } catch (err) {
       return needsHuman(ctx, id, `merged as ${sha}, but committing ${record} failed: ${errorText(err)}. Fix that, then /factory approve ${id}`);
     }
-    const done = updateJob(root, id, { stage: 'merged', note: null });
+    const done = updateJob(root, id, { stage: 'merged', note: null, pausedAt: null });
     ctx.log(id, `merged into ${base} as ${sha}`);
     await ctx.gh.comment(done, `Merged into ${base} locally as ${sha}. This issue closes when ${base} is pushed.`);
     await ctx.gh.unlabel(done);
@@ -577,7 +611,7 @@ async function shipPr(ctx, job, approval) {
     return needsHuman(ctx, job.id, errorText(err));
   }
   removeWorktree(ctx, job.id);
-  const done = updateJob(root, job.id, { stage: 'pr-open', prUrl: url, note: null });
+  const done = updateJob(root, job.id, { stage: 'pr-open', prUrl: url, note: null, pausedAt: null });
   finishUsage(ctx, job.id);
   ctx.log(job.id, `opened ${url} (the job record in factory/jobs/${job.id}/ is uncommitted)`);
   await ctx.gh.comment(done, `Opened ${url}.`);
@@ -723,6 +757,8 @@ function createJob(ctx, { id, title, request, issue = null, pendingBacklogItem }
     roundLimit: config.maxRounds,
     reviewers: enabledReviewers(config),
     rounds: [],
+    pauseAfter: [...(config.pauseAfter || [])],
+    humanChecked: [],
     decision: null,
     issue: issue?.number ?? null,
     issueUrl: issue?.url ?? null,
@@ -819,6 +855,11 @@ function preflight(ctx) {
   }
   if (!gitTry(['rev-parse', '--verify', '--quiet', `refs/heads/${config.baseBranch}`], root)) {
     problems.push(`baseBranch "${config.baseBranch}" (factory/config.json) isn't a local branch.`);
+  }
+  const pauseAfter = config.pauseAfter ?? [];
+  if (!Array.isArray(pauseAfter)) problems.push(`pauseAfter (factory/config.json) must be a list, such as ["spec-writer"].`);
+  else for (const step of pauseAfter) {
+    if (!PAUSE_STEPS.includes(step)) problems.push(`pauseAfter (factory/config.json) has "${step}"; use any of ${PAUSE_STEPS.join(', ')}.`);
   }
   for (const [where, level] of effortsIn(config)) {
     if (!EFFORTS.includes(level)) problems.push(`${where} (factory/config.json) is "${level}"; use one of ${EFFORTS.join(', ')}.`);
@@ -1148,9 +1189,33 @@ export async function main(argv, { root, log = console.log, error = console.erro
           return controller.signal.aborted ? 130 : 0;
         }
         if (job.stage !== 'needs-human') throw new Error(`Job ${id} is ${job.stage}; only a needs-human job can be ${opts.command === 'approve' ? 'approved' : 'reworked'}.`);
-        if (opts.command === 'approve') {
-          await ship(ctx, id, `approved by a human${job.note ? ` (it needed one because: ${job.note})` : ''}`);
+        const paused = job.pausedAt || null;
+        if (opts.command === 'approve' && (paused === 'spec-writer' || paused === 'builder')) {
+          // A checked spec or first build carries on through the loop.
+          preflight(ctx);
+          updateJob(root, id, (j) => {
+            j.humanChecked = [...new Set([...(j.humanChecked || []), paused])];
+            j.stage = paused === 'spec-writer' ? 'spec' : 'build';
+            j.pausedAt = null;
+            j.note = null;
+          });
+          ctx.log(id, `a human checked the ${paused === 'spec-writer' ? 'spec' : 'first build'}; carrying on`);
+          await drive(ctx, id, { locked: true });
+        } else if (opts.command === 'approve') {
+          await ship(ctx, id, paused === 'approver'
+            ? `APPROVE: ${readFacts(root, config, job).reason || 'approved'}; checked by a human`
+            : `approved by a human${job.note ? ` (it needed one because: ${job.note})` : ''}`);
           await retro(ctx, id);
+        } else if (paused === 'spec-writer') {
+          // The spec goes back to the spec-writer with the note; the job pauses again once it's revised.
+          preflight(ctx);
+          const p = paths(root, job);
+          const k = specReworks(readText(p.specFeedback)) + 1;
+          if (existsSync(p.spec)) renameSync(p.spec, p.specVersion(k));
+          const before = readText(p.specFeedback) ?? '# Human feedback on the spec\n';
+          writeFileSync(p.specFeedback, `${before.replace(/\n*$/, '\n')}\n## Rework ${k}\n\n${note}\n`);
+          updateJob(root, id, { stage: 'spec', pausedAt: null, note: null });
+          await drive(ctx, id, { locked: true });
         } else {
           preflight(ctx);
           const n = job.round || 0;
@@ -1158,7 +1223,7 @@ export async function main(argv, { root, log = console.log, error = console.erro
           mkdirSync(p.round(n), { recursive: true });
           writeFileSync(join(p.round(n), 'human.md'), `# Human feedback\n\n${note}\n`);
           if (existsSync(p.decision)) renameSync(p.decision, join(p.round(n), 'decision.md'));
-          updateJob(root, id, { roundLimit: n + config.maxRounds, decision: null, note: null, stage: 'build' });
+          updateJob(root, id, { roundLimit: n + config.maxRounds, decision: null, note: null, pausedAt: null, stage: 'build' });
           await drive(ctx, id, { locked: true });
         }
       } finally {
